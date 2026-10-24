@@ -2,3 +2,13 @@ __pycache__/
 *.pyc
 config.json
 *.FDB
+
+# --- CLE PRIVEE DE LICENCE : NE JAMAIS PUBLIER ---
+PRIVE/
+*.pem
+
+# --- Construction ---
+build/
+dist/
+installeur/
+*.spec

@@ -1,33 +1,27 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Interface graphique pour import_bon_reception.py
-================================================
+Prime Import — application Windows d'import des bons fournisseurs
+================================================================
 
-GUI de bureau (PySide6) qui pilote l'outil `import_bon_reception.py`.
-
-  1. choisir le fichier Excel du fournisseur,
-  2. choisir la base Firebird (.FDB) + fournisseur + depot,
-  3. APERCU (--dry-run) qui n'ecrit rien,
-  4. IMPORT reel avec resume.
+Interface (PySide6) qui pilote l'outil `import_bon_reception.py`, en 3 etapes :
+  1. choisir (ou glisser) le bon du fournisseur, Excel ou PDF ;
+  2. choisir le fournisseur ;
+  3. verifier les articles, puis « Enregistrer le bon ».
+Tous les reglages techniques (base de donnees, prix, outils) sont dans la
+fenetre « Reglages ». L'application installee exige une cle d'activation
+(voir licence.py / gestion_licences.py).
 
 Conception
 ----------
 La GUI ne reimplemente AUCUNE logique d'import :
-  * l'apercu des lignes utilise `read_excel` de l'outil (hors-ligne, sans DB) ;
+  * l'apercu des lignes utilise `read_excel`/`read_pdf` de l'outil ;
   * l'execution relance le programme lui-meme en mode "--run-cli", qui appelle
-    le `main()` de l'outil d'origine. Le comportement est donc identique a la
-    ligne de commande, et ce mecanisme fonctionne aussi bien en script qu'une
-    fois empaquete en .exe (PyInstaller --onefile).
+    le `main()` de l'outil d'origine (identique a la ligne de commande, en
+    script comme une fois empaquete).
 
-Lancement
----------
-    pip install PySide6 openpyxl fdb
-    python import_bon_reception_gui.py
-
-Empaquetage .exe (sur Windows) :
-    pyinstaller --onefile --windowed --name ImportBonReception \\
-        --add-data "import_bon_reception.py;." import_bon_reception_gui.py
+Lancement (sources) : python import_bon_reception_gui.py
+Construction de l'installeur Windows : voir build_exe.ps1.
 """
 
 import contextlib
@@ -39,11 +33,208 @@ import sys
 import tempfile
 import traceback
 
+import licence
+
+APP_NAME = "Prime Import"
+APP_VERSION = "2.0.0"
 SCRIPT_NAME = "import_bon_reception.py"
 CLEAN_SCRIPT_NAME = "nettoyer_articles.py"
 REPAIR_SCRIPT_NAME = "reparer_encodage.py"
 CHARSETS = ["WIN1256", "WIN1252", "ISO8859_1", "UTF8", "NONE", "DOS850"]
+# (noms inchanges : on conserve les reglages deja enregistres sur les postes)
 ORG, APP = "PrimeOffice", "ImportBonReception"
+
+# --------------------------------------------------------------------------- #
+#  Theme visuel (clair, gros caracteres, contrastes nets)
+# --------------------------------------------------------------------------- #
+APP_QSS = """
+QWidget { color: #0f172a; }
+QWidget#Main, QDialog { background: #f1f5f9; }
+QFrame#Header { background: #ffffff; border-bottom: 1px solid #e2e8f0; }
+QFrame#Footer { background: #ffffff; border-top: 1px solid #e2e8f0; }
+QLabel#AppTitle { font-size: 21pt; font-weight: 700; color: #0f172a; }
+QLabel#AppSubtitle { font-size: 11pt; color: #64748b; }
+QLabel#Badge { background: #dcfce7; color: #166534; border-radius: 12px;
+               padding: 5px 12px; font-size: 10.5pt; font-weight: 600; }
+QFrame#Card { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 14px; }
+QLabel#StepNum { background: #2563eb; color: white; border-radius: 16px;
+                 font-size: 13pt; font-weight: 700; }
+QLabel#StepTitle { font-size: 14.5pt; font-weight: 700; }
+QLabel#Hint { color: #64748b; }
+QLabel#Totals { font-size: 14pt; font-weight: 700; color: #0f172a; padding-top: 4px; }
+QLabel#Status { color: #334155; font-size: 11.5pt; }
+QLabel#CodePC { font-family: Consolas, "Courier New", monospace; font-size: 22pt;
+                font-weight: 700; letter-spacing: 2px; color: #1d4ed8;
+                background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 10px;
+                padding: 10px 18px; }
+QLabel#Warn { background: #fef3c7; color: #92400e; border-radius: 8px; padding: 8px 12px; }
+QFrame#DropZone { background: #eff6ff; border: 2px dashed #93c5fd; border-radius: 14px; }
+QFrame#DropZone[hover="true"] { background: #dbeafe; border-color: #2563eb; }
+QFrame#DropZone[loaded="true"] { background: #f0fdf4; border: 2px solid #86efac; }
+QLabel#DropIcon { font-size: 30pt; background: transparent; }
+QLabel#DropTitle { font-size: 14.5pt; font-weight: 700; background: transparent; }
+QLabel#DropSub { color: #64748b; background: transparent; }
+
+QPushButton { background: #ffffff; border: 1px solid #cbd5e1; border-radius: 10px;
+              padding: 9px 18px; font-size: 12pt; }
+QPushButton:hover { background: #f8fafc; border-color: #94a3b8; }
+QPushButton:pressed { background: #e2e8f0; }
+QPushButton:disabled { color: #94a3b8; background: #f1f5f9; border-color: #e2e8f0; }
+QPushButton#Primary { background: #2563eb; color: white; border: none; font-weight: 600; }
+QPushButton#Primary:hover { background: #1d4ed8; }
+QPushButton#Primary:disabled { background: #93c5fd; }
+QPushButton#Save { background: #16a34a; color: white; border: none; font-size: 15pt;
+                   font-weight: 700; padding: 13px 30px; border-radius: 12px; }
+QPushButton#Save:hover { background: #15803d; }
+QPushButton#Save:disabled { background: #86efac; }
+QPushButton#Danger { background: #dc2626; color: white; border: none; font-weight: 600; }
+QPushButton#Ghost { background: transparent; border: 1px solid transparent; color: #1e40af;
+                    font-weight: 600; }
+QPushButton#Ghost:hover { background: #eff6ff; border-color: #bfdbfe; }
+
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit {
+    background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px;
+    padding: 6px 10px; min-height: 26px; font-size: 12pt;
+    selection-background-color: #bfdbfe; selection-color: #0f172a; }
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus,
+QPlainTextEdit:focus { border: 2px solid #2563eb; }
+QComboBox QAbstractItemView { font-size: 12pt; selection-background-color: #dbeafe;
+                              selection-color: #0f172a; }
+QComboBox::drop-down { border: none; width: 34px; }
+QComboBox::down-arrow { image: url(@ASSETS@/chevron-down.png); width: 16px; height: 16px; }
+QSpinBox::up-button, QDoubleSpinBox::up-button,
+QSpinBox::down-button, QDoubleSpinBox::down-button { border: none; width: 26px; }
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow { image: url(@ASSETS@/chevron-up.png);
+                                               width: 12px; height: 12px; }
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow { image: url(@ASSETS@/chevron-down.png);
+                                                   width: 12px; height: 12px; }
+QCheckBox { spacing: 8px; }
+QCheckBox::indicator { width: 20px; height: 20px; }
+
+QTableWidget { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px;
+               gridline-color: #eef2f7; font-size: 12pt; }
+QTableWidget::item:selected { background: #bfdbfe; color: #0f172a; }
+QHeaderView::section { background: #f8fafc; color: #334155; font-weight: 700;
+                       border: none; border-bottom: 1px solid #e2e8f0; padding: 8px 6px; }
+QTabWidget::pane { border: 1px solid #e2e8f0; border-radius: 10px; background: #ffffff;
+                   top: -1px; }
+QTabBar::tab { background: transparent; padding: 10px 18px; margin-right: 2px;
+               font-size: 12pt; color: #475569; border-bottom: 3px solid transparent; }
+QTabBar::tab:selected { color: #1d4ed8; font-weight: 700; border-bottom: 3px solid #2563eb; }
+QProgressBar { background: #e2e8f0; border: none; border-radius: 3px; }
+QProgressBar::chunk { background: #2563eb; border-radius: 3px; }
+QScrollArea { border: none; background: transparent; }
+QMessageBox QLabel { font-size: 12.5pt; }
+"""
+
+
+def resource_path(*parts):
+    """Chemin d'une ressource livree avec l'application (icone, cle publique)."""
+    if getattr(sys, "frozen", False):
+        base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(sys.executable)))
+    else:
+        base = os.path.dirname(os.path.abspath(__file__))
+    return os.path.join(base, *parts)
+
+
+def _app_pixmap(size):
+    from PySide6.QtGui import QPixmap
+    from PySide6.QtCore import Qt
+    p = resource_path("assets", "app.png")
+    if not os.path.isfile(p):
+        return None
+    return QPixmap(p).scaled(size, size, Qt.AspectRatioMode.KeepAspectRatio,
+                             Qt.TransformationMode.SmoothTransformation)
+
+
+def fmt_money(v):
+    """965750.5 -> '965 750,50' (format francais)."""
+    try:
+        s = "{:,.2f}".format(float(v))
+    except (TypeError, ValueError):
+        return str(v)
+    return s.replace(",", " ").replace(".", ",")
+
+
+# --------------------------------------------------------------------------- #
+#  Fenetre d'activation (cle de licence)
+# --------------------------------------------------------------------------- #
+def _activation_dialog_class():
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QFont, QGuiApplication
+    from PySide6.QtWidgets import (QDialog, QLabel, QPushButton, QPlainTextEdit,
+                                   QVBoxLayout, QHBoxLayout, QMessageBox)
+
+    class ActivationDialog(QDialog):
+        def __init__(self, parent=None, reason=""):
+            super().__init__(parent)
+            self.setWindowTitle("Activation — %s" % APP_NAME)
+            self.setMinimumWidth(680)
+            v = QVBoxLayout(self)
+            v.setContentsMargins(30, 26, 30, 22); v.setSpacing(12)
+
+            top = QHBoxLayout(); top.setSpacing(14)
+            pix = _app_pixmap(56)
+            if pix:
+                lg = QLabel(); lg.setPixmap(pix); top.addWidget(lg)
+            t = QLabel("Activer %s" % APP_NAME); t.setObjectName("AppTitle")
+            top.addWidget(t); top.addStretch(1)
+            v.addLayout(top)
+
+            if reason:
+                w = QLabel(reason); w.setObjectName("Warn"); w.setWordWrap(True)
+                v.addWidget(w)
+
+            v.addWidget(QLabel("<b>1.</b>  Envoyez ce code à votre vendeur "
+                               "(WhatsApp, SMS, téléphone…) :"))
+            row = QHBoxLayout()
+            code = QLabel(licence.code_pc()); code.setObjectName("CodePC")
+            code.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            row.addWidget(code); row.addSpacing(8)
+            b_copy = QPushButton("📋  Copier le code")
+            b_copy.clicked.connect(lambda: (QGuiApplication.clipboard().setText(code.text()),
+                                            b_copy.setText("✔  Code copié")))
+            row.addWidget(b_copy); row.addStretch(1)
+            v.addLayout(row)
+
+            v.addSpacing(6)
+            v.addWidget(QLabel("<b>2.</b>  Collez ici la clé d'activation reçue :"))
+            self.key_edit = QPlainTextEdit()
+            self.key_edit.setPlaceholderText("La clé ressemble à : AEAAA-DSQMF-YGK5D-…")
+            self.key_edit.setFont(QFont("Consolas", 11)); self.key_edit.setFixedHeight(96)
+            v.addWidget(self.key_edit)
+            b_paste = QPushButton("📥  Coller la clé")
+            b_paste.clicked.connect(lambda: self.key_edit.setPlainText(
+                QGuiApplication.clipboard().text().strip()))
+            pr = QHBoxLayout(); pr.addWidget(b_paste); pr.addStretch(1); v.addLayout(pr)
+
+            self.msg = QLabel(""); self.msg.setWordWrap(True)
+            v.addWidget(self.msg)
+
+            btns = QHBoxLayout(); btns.addStretch(1)
+            b_quit = QPushButton("Quitter" if parent is None else "Annuler")
+            b_quit.clicked.connect(self.reject)
+            b_ok = QPushButton("Activer"); b_ok.setObjectName("Save")
+            b_ok.clicked.connect(self._activate)
+            btns.addWidget(b_quit); btns.addWidget(b_ok)
+            v.addLayout(btns)
+
+        def _activate(self):
+            key = self.key_edit.toPlainText().strip()
+            if not key:
+                self.msg.setText("❌  Collez d'abord la clé reçue (bouton « Coller la clé »).")
+                self.msg.setStyleSheet("color:#b91c1c; font-weight:600;")
+                return
+            info = licence.verify_key(key)
+            if not info.ok:
+                self.msg.setText("❌  " + info.message)
+                self.msg.setStyleSheet("color:#b91c1c; font-weight:600;")
+                return
+            licence.save_key(key)
+            QMessageBox.information(self, "Merci !", "✅  %s" % info.resume())
+            self.accept()
+
+    return ActivationDialog
 
 try:
     GUI_SCRIPT = os.path.abspath(__file__)
@@ -309,23 +500,91 @@ def _make_famille_delegate_class():
 #  GUI
 # --------------------------------------------------------------------------- #
 def _window_class():
-    from PySide6.QtCore import Qt, QProcess, QSettings
-    from PySide6.QtGui import QFont, QTextCursor, QColor
+    from PySide6.QtCore import Qt, QProcess, QSettings, QTimer
+    from PySide6.QtGui import QFont, QTextCursor, QColor, QIcon
     from PySide6.QtWidgets import (
         QApplication, QWidget, QLabel, QLineEdit, QPushButton, QFileDialog,
         QCheckBox, QSpinBox, QDoubleSpinBox, QComboBox, QPlainTextEdit,
-        QTableWidget, QTableWidgetItem, QGroupBox, QFormLayout, QGridLayout,
-        QVBoxLayout, QHBoxLayout, QMessageBox, QTabWidget, QSizePolicy,
-        QHeaderView, QAbstractItemView, QProgressBar, QMenu,
+        QTableWidget, QTableWidgetItem, QFormLayout, QGridLayout,
+        QVBoxLayout, QHBoxLayout, QMessageBox, QTabWidget,
+        QHeaderView, QAbstractItemView, QProgressBar, QMenu, QFrame, QDialog,
+        QScrollArea, QCompleter,
     )
 
     FamilleDelegate = _make_famille_delegate_class()
+    ActivationDialog = _activation_dialog_class()
 
     # Couleurs pour le statut des lignes
-    COLOR_EXACT   = QColor(0xd4, 0xed, 0xda)   # vert clair
-    COLOR_MATCHED = QColor(0xff, 0xf3, 0xcd)   # jaune clair
-    COLOR_NEW     = QColor(0xf8, 0xd7, 0xda)   # rose / rouge clair
-    COLOR_WARN    = QColor(0xff, 0xc1, 0x07)   # orange (OCR anomalie)
+    COLOR_EXACT   = QColor(0xdc, 0xfc, 0xe7)   # vert clair  : existe deja
+    COLOR_MATCHED = QColor(0xfe, 0xf9, 0xc3)   # jaune clair : retrouve (a confirmer)
+    COLOR_NEW     = QColor(0xfc, 0xe7, 0xf3)   # rose clair  : nouvel article
+    COLOR_WARN    = QColor(0xfe, 0xd7, 0xaa)   # orange      : a verifier
+
+    # Libelles d'etat affiches dans la colonne « Etat »
+    LBL_EXACT, LBL_MATCHED, LBL_NEW, LBL_WARN = (
+        "Existe déjà", "Retrouvé", "Nouveau", "À vérifier")
+    STATUS_LABELS = {"exact": LBL_EXACT, "matched": LBL_MATCHED, "new": LBL_NEW}
+
+    class DropZone(QFrame):
+        """Zone « glissez le fichier ici » + bouton Choisir."""
+        EXTS = (".xlsx", ".xlsm", ".pdf")
+
+        def __init__(self, on_file, on_browse, parent=None):
+            super().__init__(parent)
+            self.setObjectName("DropZone")
+            self.setAcceptDrops(True)
+            self._on_file = on_file
+            lay = QHBoxLayout(self)
+            lay.setContentsMargins(22, 16, 22, 16); lay.setSpacing(16)
+            self.icon = QLabel("📄"); self.icon.setObjectName("DropIcon")
+            col = QVBoxLayout(); col.setSpacing(2)
+            self.title = QLabel(); self.title.setObjectName("DropTitle")
+            self.sub = QLabel(); self.sub.setObjectName("DropSub"); self.sub.setWordWrap(True)
+            col.addWidget(self.title); col.addWidget(self.sub)
+            self.btn = QPushButton(); self.btn.setObjectName("Primary")
+            self.btn.clicked.connect(on_browse)
+            lay.addWidget(self.icon); lay.addLayout(col, 1); lay.addWidget(self.btn)
+            self.set_file(None)
+
+        def _repolish(self, prop, val):
+            self.setProperty(prop, val)
+            self.style().unpolish(self); self.style().polish(self)
+
+        def set_file(self, path, info=""):
+            if path:
+                self.icon.setText("✅")
+                self.title.setText(os.path.basename(path))
+                self.sub.setText(info or os.path.dirname(path))
+                self.btn.setText("Changer de fichier…")
+                self._repolish("loaded", True)
+            else:
+                self.icon.setText("📄")
+                self.title.setText("Glissez ici le bon du fournisseur")
+                self.sub.setText("Fichier Excel (.xlsx) ou PDF — ou cliquez sur le bouton")
+                self.btn.setText("Choisir le fichier…")
+                self._repolish("loaded", False)
+
+        def _path(self, ev):
+            md = ev.mimeData()
+            if md.hasUrls():
+                for u in md.urls():
+                    p = u.toLocalFile()
+                    if p.lower().endswith(self.EXTS):
+                        return p
+            return None
+
+        def dragEnterEvent(self, ev):
+            if self.isEnabled() and self._path(ev):
+                ev.acceptProposedAction(); self._repolish("hover", True)
+
+        def dragLeaveEvent(self, ev):
+            self._repolish("hover", False)
+
+        def dropEvent(self, ev):
+            self._repolish("hover", False)
+            p = self._path(ev)
+            if p:
+                ev.acceptProposedAction(); self._on_file(p)
 
     class MainWindow(QWidget):
         # --- indices des colonnes de la table ---
@@ -351,8 +610,13 @@ def _window_class():
 
         def __init__(self):
             super().__init__()
-            self.setWindowTitle("Import Bon de reception — Prime Office")
-            self.resize(1200, 850)
+            self.setWindowTitle(APP_NAME)
+            ico = resource_path("assets", "app.ico")
+            if os.path.isfile(ico):
+                self.setWindowIcon(QIcon(ico))
+            self.resize(1220, 860)
+            self.setMinimumSize(980, 680)
+            self._row_status = {}   # etat « de base » de chaque ligne (hors alerte)
 
             self.script_path = resolve_script_path()
             self.tool_mod, self.tool_err = load_tool_module(self.script_path)
@@ -387,6 +651,9 @@ def _window_class():
             self.f_charset.currentTextChanged.connect(lambda *_: self._reload_preview())
             self.f_ref_designation.toggled.connect(lambda *_: self._reload_preview())
 
+            # Au demarrage : premiere configuration, ou chargement des listes.
+            QTimer.singleShot(300, self._on_startup)
+
         # ---- creation des widgets de saisie (noms stables) -------------- #
         def _create_fields(self):
             self.excel_edit = QLineEdit(readOnly=True)
@@ -397,14 +664,18 @@ def _window_class():
 
             # Fournisseur / depot : QComboBox editable (rempli par "Charger les listes")
             self.f_code_tiers = QComboBox(); self.f_code_tiers.setEditable(True)
-            self.f_code_tiers.setPlaceholderText("ex. F001 — vide = aucun")
+            self.f_code_tiers.lineEdit().setPlaceholderText("Tapez ou choisissez le fournisseur…")
+            # Recherche « contient » dans la liste (taper « hip » trouve « HIPPONE »)
+            comp = self.f_code_tiers.completer()
+            comp.setFilterMode(Qt.MatchFlag.MatchContains)
+            comp.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
             self.f_raison = QLineEdit()
             self.f_raison.setPlaceholderText("Nom du fournisseur (si creation)")
             self.f_code_depot = QComboBox(); self.f_code_depot.setEditable(True)
             self.f_code_depot.setPlaceholderText("Code depot — vide = aucun")
 
             self.f_host = QLineEdit()
-            self.f_host.setPlaceholderText("localhost — vide = acces local au fichier")
+            self.f_host.setPlaceholderText("Laisser vide si la base est sur ce PC")
             self.f_port = QSpinBox(); self.f_port.setRange(0, 65535); self.f_port.setValue(3050)
             self.f_user = QLineEdit()
             self.f_password = QLineEdit(); self.f_password.setEchoMode(QLineEdit.EchoMode.Password)
@@ -415,7 +686,7 @@ def _window_class():
             self.f_code_type_piece = QLineEdit("PC_AC_B")
             self.f_date = QLineEdit(); self.f_date.setPlaceholderText("AAAA-MM-JJ — vide = aujourd'hui")
             self.f_refdoc = QLineEdit()
-            self.f_refdoc.setPlaceholderText("N° du bon fournisseur (ex: BL-2024-001)")
+            self.f_refdoc.setPlaceholderText("ex. 2463 (facultatif)")
             self.f_create_tiers = QCheckBox("Creer le fournisseur / depot s'ils manquent")
             self.f_create_tiers.setChecked(True)
 
@@ -457,225 +728,387 @@ def _window_class():
 
         # ---- assemblage ------------------------------------------------- #
         def _build_ui(self):
+            self.setObjectName("Main")
             root = QVBoxLayout(self)
-            root.setContentsMargins(14, 12, 14, 12); root.setSpacing(10)
+            root.setContentsMargins(0, 0, 0, 0); root.setSpacing(0)
 
-            title = QLabel("Import d'un Bon de reception depuis un Excel fournisseur")
-            tf = QFont(); tf.setPointSize(14); tf.setBold(True); title.setFont(tf)
-            root.addWidget(title)
+            # --- bandeau d'en-tete ---
+            header = QFrame(); header.setObjectName("Header")
+            hl = QHBoxLayout(header)
+            hl.setContentsMargins(24, 14, 18, 14); hl.setSpacing(14)
+            pix = _app_pixmap(48)
+            if pix:
+                logo = QLabel(); logo.setPixmap(pix); hl.addWidget(logo)
+            tcol = QVBoxLayout(); tcol.setSpacing(0)
+            t = QLabel(APP_NAME); t.setObjectName("AppTitle")
+            st = QLabel("Enregistrez un bon de livraison fournisseur en 3 étapes")
+            st.setObjectName("AppSubtitle")
+            tcol.addWidget(t); tcol.addWidget(st)
+            hl.addLayout(tcol, 1)
+            self.licence_badge = QLabel(""); self.licence_badge.setObjectName("Badge")
+            self.licence_badge.setVisible(False)
+            hl.addWidget(self.licence_badge)
+            self.btn_help = QPushButton("❓  Aide"); self.btn_help.setObjectName("Ghost")
+            self.btn_help.clicked.connect(self.show_help)
+            self.btn_settings = QPushButton("⚙  Réglages"); self.btn_settings.setObjectName("Ghost")
+            self.btn_settings.clicked.connect(lambda: self.open_settings())
+            hl.addWidget(self.btn_help); hl.addWidget(self.btn_settings)
+            root.addWidget(header)
 
-            self.script_banner = QLabel(wordWrap=True)
+            body = QWidget()
+            bl = QVBoxLayout(body)
+            bl.setContentsMargins(24, 18, 24, 14); bl.setSpacing(14)
+            root.addWidget(body, 1)
+
+            # Bandeau d'alerte (visible seulement en cas de probleme d'installation)
+            self.script_banner = QLabel(wordWrap=True); self.script_banner.setObjectName("Warn")
             self.script_banner.setTextFormat(Qt.TextFormat.RichText)
             self.script_banner.linkActivated.connect(self.locate_script)
-            root.addWidget(self.script_banner)
+            self.script_banner.setVisible(False)
+            bl.addWidget(self.script_banner)
 
-            # --- panneau ESSENTIEL ---
-            ess = QGroupBox("L'essentiel")
-            g = QGridLayout(ess); g.setColumnStretch(1, 1)
+            # --- Etapes 1 et 2, cote a cote (laisse la place au tableau) ---
+            steps = QHBoxLayout(); steps.setSpacing(14)
+            c1, l1 = self._card(1, "Le bon du fournisseur")
+            self.drop = DropZone(self._on_file_chosen, self.pick_excel)
+            l1.addWidget(self.drop)
+            steps.addWidget(c1, 3)
 
-            g.addWidget(QLabel("<b>Fichier (Excel/PDF)</b>"), 0, 0, Qt.AlignmentFlag.AlignRight)
-            g.addWidget(self.excel_edit, 0, 1)
-            b1 = QPushButton("Parcourir…"); b1.clicked.connect(self.pick_excel)
-            g.addWidget(b1, 0, 2)
+            c2, l2 = self._card(2, "Fournisseur")
+            f2 = QFormLayout(); f2.setVerticalSpacing(10); f2.setHorizontalSpacing(10)
+            f2.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            f2.addRow("Fournisseur :", self.f_code_tiers)
+            f2.addRow("N° du bon :", self.f_refdoc)
+            l2.addLayout(f2)
+            steps.addWidget(c2, 2)
+            bl.addLayout(steps)
 
-            g.addWidget(QLabel("<b>Base Firebird (.FDB)</b>"), 1, 0, Qt.AlignmentFlag.AlignRight)
-            g.addWidget(self.f_database, 1, 1)
-            b2 = QPushButton("Parcourir…"); b2.clicked.connect(self.pick_fdb)
-            g.addWidget(b2, 1, 2)
-
-            test_row = QHBoxLayout()
-            self.btn_test = QPushButton("Tester la connexion"); self.btn_test.clicked.connect(self.test_connection)
-            self.btn_load_lists = QPushButton("Charger les listes"); self.btn_load_lists.clicked.connect(self.load_lists)
-            self.conn_result = QLabel("")
-            self.conn_result.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            test_row.addWidget(self.btn_test); test_row.addWidget(self.btn_load_lists)
-            test_row.addWidget(self.conn_result, 1)
-            tw = QWidget(); tw.setLayout(test_row)
-            g.addWidget(tw, 2, 1, 1, 2)
-
-            g.addWidget(QLabel("Fournisseur"), 3, 0, Qt.AlignmentFlag.AlignRight)
-            sup = QHBoxLayout()
-            sup.addWidget(QLabel("code")); sup.addWidget(self.f_code_tiers)
-            sup.addWidget(QLabel("nom")); sup.addWidget(self.f_raison, 1)
-            sw = QWidget(); sw.setLayout(sup)
-            g.addWidget(sw, 3, 1, 1, 2)
-
-            g.addWidget(QLabel("Depot"), 4, 0, Qt.AlignmentFlag.AlignRight)
-            g.addWidget(self.f_code_depot, 4, 1, 1, 2)
-
-            g.addWidget(QLabel("N° bon fournisseur"), 5, 0, Qt.AlignmentFlag.AlignRight)
-            g.addWidget(self.f_refdoc, 5, 1, 1, 2)
-            root.addWidget(ess)
-
-            # --- bouton options avancees ---
-            self.adv_btn = QPushButton("▸ Options avancees")
-            self.adv_btn.setCheckable(True)
-            self.adv_btn.setStyleSheet("QPushButton { text-align:left; border:none; color:#235; }")
-            self.adv_btn.toggled.connect(self._toggle_advanced)
-            root.addWidget(self.adv_btn)
-
-            self.adv = QTabWidget(); self.adv.setVisible(False)
-            self.adv.addTab(self._tab_connexion(), "Connexion")
-            self.adv.addTab(self._tab_bon(), "Bon de reception")
-            self.adv.addTab(self._tab_articles(), "Familles & articles")
-            root.addWidget(self.adv)
-
-            # --- actions ---
-            actions = QHBoxLayout()
-            self.btn_preview = QPushButton("Apercu (dry-run)")
-            self.btn_preview.setToolTip("Simulation : n'ecrit rien (rollback).")
-            self.btn_preview.clicked.connect(lambda: self.run_import(True))
-            self.btn_import = QPushButton("Importer reellement")
-            self.btn_import.clicked.connect(lambda: self.run_import(False))
-            bf = QFont(); bf.setBold(True)
-            for b in (self.btn_preview, self.btn_import):
-                b.setFont(bf); b.setMinimumHeight(38)
-            self.btn_import.setStyleSheet("QPushButton { background:#7a1f1f; color:white; }")
-
-            self.btn_match = QPushButton("Rechercher correspondances")
-            self.btn_match.setToolTip("Rapprocher chaque ligne a un article existant (par designation)")
+            # --- Etape 3 : verification ---
+            c3, l3 = self._card(3, "Vérifiez les articles")
+            top = QHBoxLayout(); top.setSpacing(8)
+            for color, label in ((COLOR_EXACT, LBL_EXACT), (COLOR_MATCHED, LBL_MATCHED),
+                                 (COLOR_NEW, LBL_NEW), (COLOR_WARN, LBL_WARN)):
+                top.addWidget(self._legend_chip(color, label))
+            top.addStretch(1)
+            self.chk_details = QCheckBox("Toutes les colonnes")
+            self.chk_details.toggled.connect(self._apply_column_mode)
+            top.addWidget(self.chk_details)
+            self.btn_match = QPushButton("🔍  Rechercher les articles existants")
+            self.btn_match.setToolTip("Retrouve dans votre base les articles déjà connus "
+                                      "(fait automatiquement au chargement du fichier).")
             self.btn_match.clicked.connect(self.run_match_action)
+            top.addWidget(self.btn_match)
+            l3.addLayout(top)
 
-            self.btn_undo = QPushButton("Annuler le dernier import")
-            self.btn_undo.setToolTip("Annule le dernier bon cree (ANNULEE=0, stock repris)")
-            self.btn_undo.setEnabled(False)
-            self.btn_undo.clicked.connect(self.cancel_last_import)
-
-            self.btn_template = QPushButton("Creer un modele Excel")
-            self.btn_template.clicked.connect(self.make_template_action)
-
-            self.btn_sync_bc = QPushButton("Synchroniser codes-barres")
-            self.btn_sync_bc.setToolTip(
-                "Reparer les articles DEJA importes : rend leurs codes-barres "
-                "visibles dans la fiche article (copie vers EQUIV_CBARRES).")
-            self.btn_sync_bc.clicked.connect(self.run_sync_barcodes_action)
-
-            self.btn_apply_bc = QPushButton("Appliquer codes-barres (sans stock)")
-            self.btn_apply_bc.setToolTip(
-                "Reprend les codes-barres du fichier/table charge et les applique "
-                "aux articles EXISTANTS (sans creer de bon ni toucher au stock). "
-                "Ideal pour corriger d'anciens imports : rechargez le meme Excel "
-                "fournisseur puis cliquez ici.")
-            self.btn_apply_bc.clicked.connect(self.run_apply_barcodes_action)
-
-            self.btn_repair = QPushButton("Reparer l'arabe")
-            self.btn_repair.setToolTip(
-                "Corriger sur place les noms arabes deformes par un import en UTF8 "
-                "(re-encodage en WIN1256, sans toucher aux prix ni au stock).")
-            self.btn_repair.clicked.connect(self.run_repair_action)
-            self.btn_clean = QPushButton("Nettoyer « ? »")
-            self.btn_clean.setToolTip(
-                "Supprimer les articles corrompus (designation contenant « ? ») "
-                "issus d'un import au mauvais charset.")
-            self.btn_clean.clicked.connect(self.run_clean_action)
-            self.btn_cancel = QPushButton("Arreter"); self.btn_cancel.setEnabled(False)
-            self.btn_cancel.clicked.connect(self.cancel_run)
-
-            actions.addWidget(self.btn_preview); actions.addWidget(self.btn_import)
-            actions.addWidget(self.btn_match)
-            actions.addStretch(1)
-            actions.addWidget(self.btn_undo)
-            actions.addWidget(self.btn_template)
-            actions.addWidget(self.btn_sync_bc)
-            actions.addWidget(self.btn_apply_bc)
-            actions.addWidget(self.btn_repair); actions.addWidget(self.btn_clean)
-            actions.addWidget(self.btn_cancel)
-            root.addLayout(actions)
-
-            self.busy = QProgressBar(); self.busy.setRange(0, 1); self.busy.setValue(0)
-            self.busy.setTextVisible(False); self.busy.setFixedHeight(6)
-            root.addWidget(self.busy)
-
-            # --- sorties ---
-            out = QTabWidget()
-
-            # -- onglet Apercu des lignes (table editable) --
-            pv = QWidget(); pvl = QVBoxLayout(pv); pvl.setContentsMargins(0, 0, 0, 0)
-            self.preview_count = QLabel("Aucun fichier charge.")
-            pvl.addWidget(self.preview_count)
+            self.preview_count = QLabel("Commencez par choisir le bon du fournisseur (étape 1).")
+            self.preview_count.setObjectName("Hint"); self.preview_count.setWordWrap(True)
+            l3.addWidget(self.preview_count)
 
             self.preview_table = QTableWidget(0, 12)
             self.preview_table.setHorizontalHeaderLabels([
-                "Ref. Art.", "Designation", "Qte", "Prix achat HT", "Prix vente",
-                "TVA %", "Famille", "Code-barres", "MAJ PA?",
-                "Statut", "Article existant (match)", "Total HT"])
-            # Declencheurs d'edition : double-clic ou touche d'edition
+                "Référence", "Désignation", "Quantité", "Prix d'achat", "Prix de vente",
+                "TVA %", "Famille", "Code-barres", "MAJ prix achat",
+                "État", "Article existant", "Total"])
             self.preview_table.setEditTriggers(
                 QAbstractItemView.EditTrigger.DoubleClicked |
-                QAbstractItemView.EditTrigger.EditKeyPressed)
+                QAbstractItemView.EditTrigger.EditKeyPressed |
+                QAbstractItemView.EditTrigger.AnyKeyPressed)
             self.preview_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-            self.preview_table.horizontalHeader().setSectionResizeMode(
-                self.COL_DESIG, QHeaderView.ResizeMode.Stretch)
-            self.preview_table.horizontalHeader().setSectionResizeMode(
-                self.COL_MATCH, QHeaderView.ResizeMode.ResizeToContents)
+            self.preview_table.verticalHeader().setDefaultSectionSize(38)
+            hh = self.preview_table.horizontalHeader()
+            hh.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+            hh.setSectionResizeMode(self.COL_DESIG, QHeaderView.ResizeMode.Stretch)
+            hh.setMinimumSectionSize(90)
             self._famille_delegate = FamilleDelegate(parent=self.preview_table)
             self.preview_table.setItemDelegateForColumn(self.COL_FAM, self._famille_delegate)
             self.preview_table.cellChanged.connect(self._on_cell_changed)
             # Clic droit sur une ligne : refuser / accepter un rapprochement.
             self.preview_table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             self.preview_table.customContextMenuRequested.connect(self._show_table_menu)
+            l3.addWidget(self.preview_table, 1)
 
-            pvl.addWidget(self.preview_table, 1)
-            out.addTab(pv, "Apercu des lignes")
+            self.totals_lbl = QLabel(""); self.totals_lbl.setObjectName("Totals")
+            l3.addWidget(self.totals_lbl)
+            bl.addWidget(c3, 1)
 
-            out.addTab(self._build_summary_widget(), "Resume")
+            # --- barre d'actions ---
+            footer = QFrame(); footer.setObjectName("Footer")
+            fl = QHBoxLayout(footer)
+            fl.setContentsMargins(24, 12, 24, 14); fl.setSpacing(12)
+            sc = QVBoxLayout(); sc.setSpacing(6)
+            self.status = QLabel("Prêt."); self.status.setObjectName("Status")
+            self.status.setWordWrap(True)
+            self.busy = QProgressBar(); self.busy.setRange(0, 0)
+            self.busy.setTextVisible(False); self.busy.setFixedHeight(6)
+            self.busy.setVisible(False)
+            sc.addWidget(self.status); sc.addWidget(self.busy)
+            fl.addLayout(sc, 1)
 
-            self.log = QPlainTextEdit(readOnly=True)
-            self.log.setFont(QFont("Menlo, Consolas, monospace"))
-            out.addTab(self.log, "Journal")
-            out.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-            root.addWidget(out, 1)
+            self.btn_undo = QPushButton("↩  Annuler le dernier bon")
+            self.btn_undo.setToolTip("Annule le bon que vous venez d'enregistrer "
+                                     "(le stock est remis comme avant).")
+            self.btn_undo.setEnabled(False)
+            self.btn_undo.clicked.connect(self.cancel_last_import)
+            self.btn_cancel = QPushButton("Arrêter"); self.btn_cancel.setObjectName("Danger")
+            self.btn_cancel.setVisible(False)
+            self.btn_cancel.clicked.connect(self.cancel_run)
+            self.btn_preview = QPushButton("Tester sans enregistrer")
+            self.btn_preview.setToolTip("Vérifie tout sans rien écrire dans votre base.")
+            self.btn_preview.clicked.connect(lambda: self.run_import(True))
+            self.btn_import = QPushButton("✔  Enregistrer le bon"); self.btn_import.setObjectName("Save")
+            self.btn_import.clicked.connect(lambda: self.run_import(False))
+            for b in (self.btn_undo, self.btn_cancel, self.btn_preview, self.btn_import):
+                fl.addWidget(b)
+            root.addWidget(footer)
 
-            self.status = QLabel("Pret."); self.status.setStyleSheet("color:#555;")
-            root.addWidget(self.status)
+            # --- fenetre Reglages (base, prix, outils, journal, licence) ---
+            self._build_settings_dialog()
+            self._apply_column_mode(False)
+            self._update_totals()
 
-        def _toggle_advanced(self, on):
-            self.adv.setVisible(on)
-            self.adv_btn.setText(("▾ " if on else "▸ ") + "Options avancees")
+        def _card(self, n, title):
+            card = QFrame(); card.setObjectName("Card")
+            lay = QVBoxLayout(card)
+            lay.setContentsMargins(18, 14, 18, 16); lay.setSpacing(10)
+            h = QHBoxLayout(); h.setSpacing(10)
+            num = QLabel(str(n)); num.setObjectName("StepNum")
+            num.setAlignment(Qt.AlignmentFlag.AlignCenter); num.setFixedSize(32, 32)
+            tl = QLabel(title); tl.setObjectName("StepTitle")
+            h.addWidget(num); h.addWidget(tl); h.addStretch(1)
+            lay.addLayout(h)
+            return card, lay
 
-        def _tab_connexion(self):
-            w = QWidget(); f = QFormLayout(w)
-            f.addRow("Hote", self.f_host)
+        @staticmethod
+        def _legend_chip(color, text):
+            lbl = QLabel(text)
+            lbl.setStyleSheet("background:%s; border-radius:8px; padding:4px 10px; "
+                              "font-size:10.5pt; color:#1f2937;" % color.name())
+            return lbl
+
+        @staticmethod
+        def _wrap(layout):
+            w = QWidget(); layout.setContentsMargins(0, 0, 0, 0); w.setLayout(layout)
+            return w
+
+        def _apply_column_mode(self, show_all):
+            simple = {self.COL_REF, self.COL_DESIG, self.COL_QTE, self.COL_PA,
+                      self.COL_PV, self.COL_STATUT}
+            for c in range(self.preview_table.columnCount()):
+                self.preview_table.setColumnHidden(c, not show_all and c not in simple)
+
+        # ---- fenetre Reglages ------------------------------------------ #
+        def _build_settings_dialog(self):
+            d = QDialog(self)
+            d.setWindowTitle("Réglages — %s" % APP_NAME)
+            d.resize(900, 680)
+            lay = QVBoxLayout(d); lay.setContentsMargins(16, 16, 16, 12)
+            self.settings_tabs = tabs = QTabWidget()
+            lay.addWidget(tabs, 1)
+
+            # 1) Base de donnees
+            w = QWidget(); v = QVBoxLayout(w); v.setContentsMargins(18, 16, 18, 16); v.setSpacing(12)
+            intro = QLabel("Indiquez la base de données de votre logiciel de gestion. "
+                           "Si la base est sur un autre ordinateur (serveur), indiquez aussi "
+                           "le nom ou l'adresse du serveur, et le chemin de la base "
+                           "<b>tel qu'il est sur le serveur</b>.")
+            intro.setWordWrap(True); intro.setObjectName("Hint")
+            v.addWidget(intro)
+            f = QFormLayout(); f.setVerticalSpacing(10); f.setHorizontalSpacing(14)
+            f.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            dbrow = QHBoxLayout(); dbrow.addWidget(self.f_database, 1)
+            b = QPushButton("Parcourir…"); b.clicked.connect(self.pick_fdb); dbrow.addWidget(b)
+            f.addRow("Base de données (.FDB)", self._wrap(dbrow))
+            f.addRow("Serveur (vide = ce PC)", self.f_host)
             f.addRow("Port", self.f_port)
             f.addRow("Utilisateur", self.f_user)
             f.addRow("Mot de passe", self.f_password)
-            f.addRow("Charset", self.f_charset)
+            f.addRow("Encodage (arabe : WIN1256)", self.f_charset)
             rc = QHBoxLayout(); rc.addWidget(self.f_fbclient, 1)
-            bb = QPushButton("…"); bb.setFixedWidth(34); bb.clicked.connect(self.pick_fbclient)
-            rc.addWidget(bb); rcw = QWidget(); rcw.setLayout(rc)
-            f.addRow("Librairie cliente FB", rcw)
-            return w
+            bb = QPushButton("…"); bb.setFixedWidth(48); bb.clicked.connect(self.pick_fbclient)
+            rc.addWidget(bb)
+            f.addRow("Librairie Firebird (facultatif)", self._wrap(rc))
+            v.addLayout(f)
+            trow = QHBoxLayout()
+            self.btn_test = QPushButton("Tester la connexion"); self.btn_test.setObjectName("Primary")
+            self.btn_test.clicked.connect(self.test_connection)
+            self.btn_load_lists = QPushButton("Recharger fournisseurs et familles")
+            self.btn_load_lists.clicked.connect(self.load_lists)
+            trow.addWidget(self.btn_test); trow.addWidget(self.btn_load_lists); trow.addStretch(1)
+            v.addLayout(trow)
+            self.conn_result = QLabel(""); self.conn_result.setWordWrap(True)
+            self.conn_result.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            v.addWidget(self.conn_result)
+            v.addStretch(1)
+            tabs.addTab(w, "Base de données")
+
+            # 2) Bon de reception
+            tabs.addTab(self._tab_bon(), "Bon de réception")
+
+            # 3) Articles et prix
+            sa = QScrollArea(); sa.setWidgetResizable(True); sa.setWidget(self._tab_articles())
+            tabs.addTab(sa, "Articles et prix")
+
+            # 4) Outils
+            tabs.addTab(self._tab_outils(), "Outils")
+
+            # 5) Dernier import (resume + details techniques)
+            jw = QWidget(); jl = QVBoxLayout(jw); jl.setContentsMargins(14, 14, 14, 14)
+            jl.addWidget(self._build_summary_widget())
+            jl.addWidget(QLabel("Détails techniques :"))
+            self.log = QPlainTextEdit(readOnly=True)
+            self.log.setFont(QFont("Consolas", 10))
+            jl.addWidget(self.log, 1)
+            tabs.addTab(jw, "Dernier import")
+
+            # 6) Licence
+            tabs.addTab(self._tab_licence(), "Licence")
+
+            brow = QHBoxLayout(); brow.addStretch(1)
+            close = QPushButton("Fermer"); close.setObjectName("Primary")
+            close.clicked.connect(d.accept)
+            brow.addWidget(close); lay.addLayout(brow)
+            d.finished.connect(lambda *_: self._on_settings_closed())
+            self.settings_dlg = d
+
+        def open_settings(self, tab=None):
+            if tab is not None:
+                self.settings_tabs.setCurrentIndex(tab)
+            self.settings_dlg.exec()
+
+        def _on_settings_closed(self):
+            self._save_settings()
+            self._refresh_licence_ui()
 
         def _tab_bon(self):
             w = QWidget(); f = QFormLayout(w)
-            f.addRow("Type de piece", self.f_code_type_piece)
-            f.addRow("Date du bon", self.f_date)
+            f.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            f.setContentsMargins(18, 16, 18, 16); f.setVerticalSpacing(12)
+            f.addRow("Dépôt", self.f_code_depot)
+            f.addRow("Nom d'un nouveau fournisseur", self.f_raison)
+            f.addRow("Date du bon (vide = aujourd'hui)", self.f_date)
             f.addRow("", self.f_create_tiers)
+            f.addRow("Type de pièce", self.f_code_type_piece)
             return w
 
         def _tab_articles(self):
             w = QWidget(); f = QFormLayout(w)
-            f.addRow("Famille par defaut — code", self.f_default_famille)
-            f.addRow("Famille par defaut — nom", self.f_default_famille_int)
-            f.addRow("", self.f_match_famille)
-            f.addRow("", self.f_create_familles)
-            f.addRow("TVA par defaut", self.f_default_tva)
-            f.addRow("", self.f_calc_ttc)
-            f.addRow("Colonne prix", self.f_colonne_prix)
-            f.addRow("Unite par defaut — code", self.f_default_unite)
-            f.addRow("Unite par defaut — nom", self.f_default_unite_int)
-            f.addRow("", self.f_barcode_ref)
-            f.addRow("", self.f_maj_code_barres)
-            f.addRow("Seuil ID reserves", self.f_reserved)
-            f.addRow(QLabel("<b>Prix de vente</b>"))
+            f.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            f.setContentsMargins(18, 16, 18, 16); f.setVerticalSpacing(10)
+            f.addRow(QLabel("<b>Prix de vente des nouveaux articles</b>"))
             f.addRow("", self.f_prix_vente_auto)
             f.addRow("Marge", self.f_marge)
             f.addRow("Arrondi (seuil:pas)", self.f_arrondi)
-            f.addRow(QLabel("<b>Rapprochement</b>"))
-            f.addRow("", self.f_match_par_desig)
+            f.addRow(QLabel("<b>Familles</b>"))
+            f.addRow("Famille par défaut", self.f_default_famille)
+            f.addRow("Nom de la famille par défaut", self.f_default_famille_int)
+            f.addRow("", self.f_match_famille)
+            f.addRow("", self.f_create_familles)
+            f.addRow(QLabel("<b>Articles</b>"))
+            f.addRow("TVA par défaut", self.f_default_tva)
+            f.addRow("", self.f_calc_ttc)
+            f.addRow("", self.f_maj_code_barres)
+            f.addRow("", self.f_barcode_ref)
             f.addRow("", self.f_ref_designation)
-            f.addRow("Seuil alerte MAJ prix achat", self.f_maj_seuil)
+            f.addRow("", self.f_match_par_desig)
+            f.addRow("Alerte si le prix d'achat change de plus de", self.f_maj_seuil)
+            f.addRow(QLabel("<b>Avancé</b>"))
+            f.addRow("Colonne prix (Excel)", self.f_colonne_prix)
+            f.addRow("Unité par défaut — code", self.f_default_unite)
+            f.addRow("Unité par défaut — nom", self.f_default_unite_int)
+            f.addRow("Seuil ID réservés", self.f_reserved)
             return w
+
+        def _tab_outils(self):
+            w = QWidget(); g = QGridLayout(w)
+            g.setContentsMargins(18, 16, 18, 16)
+            g.setColumnStretch(1, 1); g.setVerticalSpacing(14); g.setHorizontalSpacing(16)
+            self.btn_template = QPushButton("Créer un modèle Excel")
+            self.btn_template.clicked.connect(self.make_template_action)
+            self.btn_apply_bc = QPushButton("Appliquer les codes-barres")
+            self.btn_apply_bc.clicked.connect(self.run_apply_barcodes_action)
+            self.btn_sync_bc = QPushButton("Synchroniser les codes-barres")
+            self.btn_sync_bc.clicked.connect(self.run_sync_barcodes_action)
+            self.btn_repair = QPushButton("Réparer l'arabe")
+            self.btn_repair.clicked.connect(self.run_repair_action)
+            self.btn_clean = QPushButton("Nettoyer les articles « ? »")
+            self.btn_clean.clicked.connect(self.run_clean_action)
+            items = [
+                (self.btn_template, "Fichier Excel vide, avec les bonnes colonnes, à donner "
+                                    "à un fournisseur."),
+                (self.btn_apply_bc, "Ajoute les codes-barres du fichier chargé aux articles "
+                                    "déjà existants. Ne crée pas de bon, ne touche pas au stock."),
+                (self.btn_sync_bc, "Rend visibles dans la fiche article les codes-barres "
+                                   "d'anciens imports."),
+                (self.btn_repair, "Corrige les noms arabes déformés par un ancien import."),
+                (self.btn_clean, "Supprime les articles dont le nom contient « ? » "
+                                 "(ancien import mal encodé). Demande confirmation."),
+            ]
+            for i, (btn, desc) in enumerate(items):
+                btn.setMinimumWidth(300)
+                g.addWidget(btn, i, 0)
+                lbl = QLabel(desc); lbl.setWordWrap(True); lbl.setObjectName("Hint")
+                g.addWidget(lbl, i, 1)
+            note = QLabel("Conseil : faites une sauvegarde de votre base avant d'utiliser "
+                          "ces outils.")
+            note.setObjectName("Warn"); note.setWordWrap(True)
+            g.addWidget(note, len(items), 0, 1, 2)
+            g.setRowStretch(len(items) + 1, 1)
+            return w
+
+        def _tab_licence(self):
+            w = QWidget(); v = QVBoxLayout(w)
+            v.setContentsMargins(18, 16, 18, 16); v.setSpacing(12)
+            self.lic_state = QLabel(""); self.lic_state.setWordWrap(True)
+            self.lic_state.setStyleSheet("font-size:14pt; font-weight:600;")
+            v.addWidget(self.lic_state)
+            v.addWidget(QLabel("Code de cet ordinateur (à donner au vendeur) :"))
+            code = QLabel(licence.code_pc()); code.setObjectName("CodePC")
+            code.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            row = QHBoxLayout(); row.addWidget(code); row.addStretch(1)
+            v.addLayout(row)
+            b = QPushButton("Saisir une nouvelle clé…"); b.clicked.connect(self._change_licence)
+            row2 = QHBoxLayout(); row2.addWidget(b); row2.addStretch(1)
+            v.addLayout(row2)
+            ver = QLabel("%s — version %s" % (APP_NAME, APP_VERSION)); ver.setObjectName("Hint")
+            v.addStretch(1); v.addWidget(ver)
+            return w
+
+        def _refresh_licence_ui(self):
+            info = licence.current_licence()
+            if info.ok:
+                self.lic_state.setText("✅  " + info.resume())
+                self.licence_badge.setText("✔  " + (info.nom or "Licence active"))
+            else:
+                txt = "Non activé : " + info.message
+                if not licence.licence_required():
+                    txt += "\n(Version de développement : la licence n'est pas exigée.)"
+                self.lic_state.setText(txt)
+            self.licence_badge.setVisible(info.ok)
+
+        def _change_licence(self):
+            if ActivationDialog(self).exec():
+                self._refresh_licence_ui()
+
+        def show_help(self):
+            QMessageBox.information(
+                self, "Aide — %s" % APP_NAME,
+                "<h3>Enregistrer un bon en 3 étapes</h3>"
+                "<p><b>1.</b> Cliquez sur <b>Choisir le fichier</b> (ou glissez le fichier) : "
+                "le bon Excel ou PDF envoyé par le fournisseur.</p>"
+                "<p><b>2.</b> Choisissez le <b>fournisseur</b> dans la liste "
+                "(tapez quelques lettres pour le trouver).</p>"
+                "<p><b>3.</b> Regardez les articles, puis cliquez sur "
+                "<b>✔ Enregistrer le bon</b>.</p>"
+                "<h3>Les couleurs</h3>"
+                "<p>🟩 <b>Existe déjà</b> : l'article est déjà dans votre base.<br>"
+                "🟨 <b>Retrouvé</b> : un article qui semble identique a été trouvé. "
+                "Si ce n'est pas le bon, <b>clic droit</b> sur la ligne → "
+                "« Ce n'est pas le même article ».<br>"
+                "🟪 <b>Nouveau</b> : l'article sera créé.<br>"
+                "🟧 <b>À vérifier</b> : quantité ou prix à 0, ou prix très différent.</p>"
+                "<p>Pour corriger une valeur, double-cliquez dans la case.</p>"
+                "<p>En cas d'erreur, le bouton <b>↩ Annuler le dernier bon</b> "
+                "remet le stock comme avant.</p>")
 
         def _build_summary_widget(self):
             w = QWidget(); grid = QGridLayout(w); grid.setColumnStretch(1, 1)
@@ -684,10 +1117,10 @@ def _window_class():
             self.summary_state.setWordWrap(True)
             grid.addWidget(self.summary_state, 0, 0, 1, 2)
             self.sum_fields = {}
-            rows = [("piece", "Bon de reception"), ("tiers", "Fournisseur / depot"),
-                    ("lus", "Lignes lues"), ("crees", "Articles crees"),
-                    ("existants", "Articles existants"), ("maj", "Prix achat mis a jour"),
-                    ("barcodes", "Codes-barres renseignes"),
+            rows = [("piece", "Bon de réception"), ("tiers", "Fournisseur / dépôt"),
+                    ("lus", "Lignes lues"), ("crees", "Articles créés"),
+                    ("existants", "Articles existants"), ("maj", "Prix d'achat mis à jour"),
+                    ("barcodes", "Codes-barres renseignés"),
                     ("ht", "Total HT"), ("tva", "Total TVA"), ("ttc", "Total TTC")]
             for i, (k, lab) in enumerate(rows, start=1):
                 grid.addWidget(QLabel("<b>%s</b>" % lab), i, 0,
@@ -695,8 +1128,63 @@ def _window_class():
                 v = QLabel("—"); v.setWordWrap(True)
                 v.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
                 self.sum_fields[k] = v; grid.addWidget(v, i, 1)
-            grid.setRowStretch(len(rows) + 1, 1)
             return w
+
+        # ---- demarrage ------------------------------------------------- #
+        def _db_configured(self):
+            return bool(self._settings().value("database"))
+
+        def _on_startup(self):
+            self._refresh_licence_ui()
+            if not self._db_configured():
+                QMessageBox.information(
+                    self, "Bienvenue dans %s" % APP_NAME,
+                    "Première utilisation : indiquons d'abord où se trouve la base de "
+                    "données de votre logiciel de gestion.\n\n"
+                    "Choisissez le fichier .FDB, puis cliquez sur « Tester la connexion ».")
+                self.open_settings(0)
+                return
+            self.status.setText("Connexion à la base…")
+            QApplication.processEvents()
+            self.load_lists()
+            ok = self.conn_result.text().startswith("✓")
+            self.status.setText("Prêt. Choisissez le bon du fournisseur." if ok else
+                                "⚠ Base de données injoignable — vérifiez dans Réglages.")
+
+        def _on_file_chosen(self, path):
+            self.excel_edit.setText(path)
+            self.load_preview(path)
+
+        def _update_totals(self):
+            n = self.preview_table.rowCount()
+            if n == 0:
+                self.totals_lbl.setText("")
+                return
+            tof = getattr(self.tool_mod, "to_float", None) if self.tool_mod else None
+            total, counts = 0.0, {}
+            for r in range(n):
+                q = self.preview_table.item(r, self.COL_QTE)
+                p = self.preview_table.item(r, self.COL_PA)
+                if tof:
+                    total += tof(q.text() if q else "0", 0.0) * tof(p.text() if p else "0", 0.0)
+                s = self.preview_table.item(r, self.COL_STATUT)
+                key = (s.text() if s else "").split(" ")[0]
+                if key:
+                    counts[key] = counts.get(key, 0) + 1
+            parts = ["%d article%s" % (n, "s" if n > 1 else ""),
+                     "Total : %s DA" % fmt_money(total)]
+            detail = []
+            for lbl, one, many in ((LBL_NEW, "nouveau", "nouveaux"),
+                                   (LBL_EXACT, "déjà existant", "déjà existants"),
+                                   (LBL_MATCHED, "retrouvé", "retrouvés"),
+                                   (LBL_WARN, "à vérifier", "à vérifier")):
+                c = counts.get(lbl.split(" ")[0], 0)
+                if c:
+                    detail.append("%d %s" % (c, one if c == 1 else many))
+            txt = "   ·   ".join(parts)
+            if detail:
+                txt += "      (" + ", ".join(detail) + ")"
+            self.totals_lbl.setText(txt)
 
         # ---- defaults / settings --------------------------------------- #
         def _apply_defaults_from_tool(self):
@@ -772,19 +1260,18 @@ def _window_class():
                 super().closeEvent(ev)
 
         def _refresh_script_banner(self):
+            """Bandeau visible UNIQUEMENT en cas de probleme d'installation."""
+            if self.script_path and not self.tool_err:
+                self.script_banner.setVisible(False)
+                return
             if self.script_path:
-                msg = "Outil detecte : <code>%s</code>" % self.script_path
-                if self.tool_err:
-                    msg += ("<br><span style='color:#a15c00;'>Apercu hors-ligne indisponible "
-                            "(%s).</span>" % friendly_error(self.tool_err))
-                self.script_banner.setStyleSheet(
-                    "color:#235; background:#eef3fb; padding:6px; border-radius:4px;")
+                msg = ("⚠  Installation incomplète : %s Réinstallez l'application."
+                       % friendly_error(self.tool_err))
             else:
-                msg = ("<b>Outil introuvable.</b> Placez <code>%s</code> dans le meme dossier, "
+                msg = ("⚠  <b>Fichier %s introuvable.</b> Réinstallez l'application, "
                        "ou <a href='#'>cliquez ici pour le localiser</a>." % SCRIPT_NAME)
-                self.script_banner.setStyleSheet(
-                    "color:#7a1f1f; background:#fbeeee; padding:6px; border-radius:4px;")
             self.script_banner.setText(msg)
+            self.script_banner.setVisible(True)
 
         # ---- selecteurs ------------------------------------------------- #
         def locate_script(self, *_):
@@ -822,27 +1309,37 @@ def _window_class():
             self.preview_table.setRowCount(0)
             self._pv_manual.clear()
             self._match_rows = {}
+            self._row_status = {}
+            self._update_totals()
             if not self.tool_mod:
-                self.preview_count.setText(
-                    "Apercu hors-ligne indisponible. Utilisez « Apercu (dry-run) ».")
+                self.preview_count.setText("Lecture impossible : installation incomplète.")
                 return
             is_pdf = path.lower().endswith(".pdf")
-            if is_pdf:
-                self.preview_count.setText("Lecture du PDF en cours…")
-                QApplication.processEvents()
+            self.preview_count.setStyleSheet("")
+            self.preview_count.setText("Lecture du fichier en cours…")
+            self.drop.set_file(path, "Lecture en cours…")
+            QApplication.processEvents()
             try:
                 base = json.loads(json.dumps(getattr(self.tool_mod, "DEFAULT_CONFIG", {})))
                 base.update(self._build_config_dict())
                 lines = self._read_source(path, base)
             except Exception as exc:  # noqa: BLE001
-                self.preview_count.setText("Lecture impossible : %s" % friendly_error(str(exc)))
+                self.drop.set_file(None)
+                self.preview_count.setText("❌  Ce fichier n'a pas pu être lu : %s"
+                                           % friendly_error(str(exc)))
+                self.preview_count.setStyleSheet("color:#b91c1c; font-weight:600;")
+                return
+            if not lines:
+                self.drop.set_file(None)
+                self.preview_count.setText("❌  Aucun article trouvé dans ce fichier.")
+                self.preview_count.setStyleSheet("color:#b91c1c; font-weight:600;")
                 return
             self._fill_table_from_lines(lines, base)
             bad = self._flag_recon(lines)
-            msg = ("%d ligne(s)  ·  Total HT indicatif apres apercu dry-run)" % len(lines))
-            if is_pdf:
-                msg = ("PDF : %d ligne(s) lue(s)" % len(lines)
-                       + (" · %d a verifier (montant)" % bad if bad else " · montants OK"))
+            self.drop.set_file(path, "%d article(s) lu(s)%s" % (
+                len(lines), (" — %d ligne(s) à vérifier" % bad) if bad else ""))
+            msg = ("Double-cliquez sur une case pour la corriger. "
+                   "Clic droit sur une ligne jaune si l'article retrouvé n'est pas le bon.")
             charset = str(base.get("charset", "")).upper()
             desigs = [ln.get("designation") or "" for ln in lines]
 
@@ -856,17 +1353,21 @@ def _window_class():
             has_arabic = any(_nonlatin(d) for d in desigs)
             warn = ""
             if has_q and charset not in ("WIN1256", "UTF8", "UNICODE_FSS"):
-                warn = (" | Caracteres « ? » : charset « %s » ne gere pas l'arabe -> WIN1256" % charset)
+                warn = ("⚠  Le texte arabe deviendra « ? » : dans Réglages > Base de données, "
+                        "choisissez l'encodage WIN1256.")
             elif has_arabic and charset in ("UTF8", "UNICODE_FSS"):
-                warn = (" | ARABE avec « %s » sera deforme dans le logiciel -> WIN1256" % charset)
-            self.preview_count.setStyleSheet(
-                "color:#7a1f1f; font-weight:bold;" if warn else "color:#555;")
-            self.preview_count.setText(msg + warn)
-            # Mettre a jour le N° du bon si non renseigne et refdoc par defaut vide
-            if not self.f_refdoc.text().strip():
-                fname = os.path.splitext(os.path.basename(path))[0]
-                # Ne pre-remplir qu'a titre indicatif, l'utilisateur peut effacer
-                pass
+                warn = ("⚠  Le texte arabe sera déformé : dans Réglages > Base de données, "
+                        "choisissez l'encodage WIN1256.")
+            self.preview_count.setStyleSheet("color:#b45309; font-weight:600;" if warn else "")
+            self.preview_count.setText(warn or msg)
+            self._update_totals()
+            # Recherche automatique des articles deja existants dans la base.
+            if self._db_configured() and self.script_path:
+                QTimer.singleShot(150, self._auto_match)
+
+        def _auto_match(self):
+            if self.proc is None and self.preview_table.rowCount():
+                self.run_match_action()
 
         def _fill_table_from_lines(self, lines, base):
             """Remplit la table depuis une liste de lignes (sans effacer les edits precedents)."""
@@ -1034,16 +1535,20 @@ def _window_class():
                 if match_pa and pa > 0 and seuil_pct > 0:
                     diff_pct = abs(pa - match_pa) / match_pa * 100 if match_pa else 0
                     bad_prix = diff_pct > seuil_pct
-                if bad_ocr or bad_prix:
-                    warnings += 1
-                    if stat_it:
-                        stat_it.setText("ANOMALIE")
+                if not stat_it:
+                    continue
+                with self._suspend_cellchanged():
+                    if bad_ocr or bad_prix:
+                        warnings += 1
+                        stat_it.setText(LBL_WARN if bad_ocr else "%s (prix)" % LBL_WARN)
                         stat_it.setBackground(COLOR_WARN)
-            # Afficher le compte en tete de table
-            if warnings > 0:
-                self.preview_count.setStyleSheet("color:#7a1f1f; font-weight:bold;")
-                cur = self.preview_count.text().split(" | ")[0]
-                self.preview_count.setText(cur + " | %d anomalie(s) OCR detectee(s)" % warnings)
+                    elif stat_it.text() in (LBL_WARN, "%s (prix)" % LBL_WARN):
+                        # Ligne corrigee : on remet son etat normal.
+                        stat_it.setText(self._row_status.get(r, ""))
+                        ref_it = self.preview_table.item(r, self.COL_DESIG)
+                        if ref_it:
+                            stat_it.setBackground(ref_it.background())
+            self._update_totals()
 
         def _flag_recon(self, lines):
             """Colore (orange) les lignes d'un PDF dont Qte x Prix != Montant —
@@ -1061,7 +1566,8 @@ def _window_class():
                                 it.setBackground(COLOR_WARN)
                         st = self.preview_table.item(r, self.COL_STATUT)
                         if st:
-                            st.setText("VERIF MONTANT")
+                            st.setText("%s (montant)" % LBL_WARN)
+            self._update_totals()
             return bad
 
         # ---- collecte des lignes depuis la table ------------------------ #
@@ -1241,8 +1747,10 @@ def _window_class():
             try:
                 con = self.tool_mod.connect(cfg)
                 con.close()
-                self._set_conn(True, "Connexion reussie.")
+                self._set_conn(True, "Connexion réussie.")
                 self.conn_result.setToolTip("")
+                self._save_settings()          # base desormais configuree
+                self.load_lists()              # remplit fournisseurs / familles
             except SystemExit as exc:
                 self._report_conn_error(str(exc.code))
             except Exception as exc:  # noqa: BLE001
@@ -1358,14 +1866,15 @@ def _window_class():
         def _validate(self):
             p = []
             if not self.script_path:
-                p.append("L'outil import_bon_reception.py est introuvable.")
+                p.append("Installation incomplète : réinstallez l'application.")
             if self.preview_table.rowCount() == 0:
-                p.append("La table est vide. Chargez un fichier Excel ou saisissez des lignes.")
+                p.append("Choisissez d'abord le bon du fournisseur (étape 1).")
             if not self.f_database.text().strip():
-                p.append("Renseignez le chemin de la base Firebird (.FDB).")
+                p.append("La base de données n'est pas configurée (bouton « Réglages »).")
             d = self.f_date.text().strip()
             if d and not re.match(r"^\d{4}-\d{2}-\d{2}$", d):
-                p.append("La date doit etre au format AAAA-MM-JJ.")
+                p.append("Date du bon incorrecte (Réglages > Bon de réception) : "
+                         "format AAAA-MM-JJ, par ex. 2026-07-02.")
             return p
 
         def _write_tmp_config_and_lines(self):
@@ -1397,43 +1906,35 @@ def _window_class():
                 return
             probs = self._validate()
             if probs:
-                QMessageBox.warning(self, "A corriger", "\n".join("• " + x for x in probs)); return
+                QMessageBox.warning(self, "Il manque quelque chose",
+                                    "\n\n".join("•  " + x for x in probs))
+                return
             if not dry_run:
                 bad = self._charset_arabic_problem()
-                if bad:
-                    r = QMessageBox.warning(
-                        self, "Charset incorrect pour l'arabe",
-                        bad + "\n\nImporter quand meme (deconseille) ?",
-                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                        QMessageBox.StandardButton.No)
-                    if r != QMessageBox.StandardButton.Yes:
-                        return
-                # Verification doublons avant import reel
+                if bad and not self._ask("Texte arabe",
+                                         bad + "<br><br>Enregistrer quand même ?",
+                                         "Enregistrer quand même", warn=True):
+                    return
+                n_warn = self._count_ocr_warnings()
+                if n_warn and not self._ask(
+                        "Lignes à vérifier",
+                        "<b>%d ligne(s)</b> sont en <b>orange</b> (« À vérifier ») : "
+                        "quantité ou prix à 0, ou prix très différent de "
+                        "l'habitude.<br><br>Voulez-vous les enregistrer quand même ?" % n_warn,
+                        "Enregistrer quand même", warn=True):
+                    return
+                # Ce bon a-t-il deja ete enregistre ?
                 if not self._confirm_no_dup():
                     return
-                ok = QMessageBox.question(
-                    self, "Confirmer l'import reel",
-                    "Cet import ECRIT en base (commit) et alimente le stock.\n\n"
-                    "• Avez-vous fait un APERCU au prealable ?\n"
-                    "• Avez-vous une SAUVEGARDE recente de la base ?\n\n"
-                    "Relancer le meme fichier creerait un SECOND bon (stock double).\n\n"
-                    "Lancer l'import reel ?",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.No)
-                if ok != QMessageBox.StandardButton.Yes:
+                n, total = self.preview_table.rowCount(), self._table_total()
+                four = self.f_code_tiers.currentText().strip() or "(aucun)"
+                if not self._ask(
+                        "Enregistrer le bon ?",
+                        "<b>Fournisseur :</b> %s<br><b>Articles :</b> %d<br>"
+                        "<b>Total :</b> %s DA<br><br>Le stock de ces articles sera "
+                        "augmenté dans votre logiciel." % (four, n, fmt_money(total)),
+                        "✔  Oui, enregistrer"):
                     return
-            # Verification des anomalies OCR
-            if not dry_run:
-                n_warn = self._count_ocr_warnings()
-                if n_warn > 0:
-                    r = QMessageBox.warning(
-                        self, "Anomalies detectees",
-                        "%d ligne(s) avec des valeurs suspectes (Qte/Prix nul ou "
-                        "ecart de prix excessif).\n\nImporter quand meme ?" % n_warn,
-                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                        QMessageBox.StandardButton.No)
-                    if r != QMessageBox.StandardButton.Yes:
-                        return
             try:
                 self.tmp_config_path, self.tmp_lines_path = self._write_tmp_config_and_lines()
             except Exception as exc:  # noqa: BLE001
@@ -1462,23 +1963,61 @@ def _window_class():
             self.proc.finished.connect(self._on_finished)
             self.proc.errorOccurred.connect(self._on_proc_error)
             self._set_running(True)
-            self.status.setText("Apercu en cours…" if dry_run else "Import reel en cours…")
+            self.status.setText("Test en cours (rien n'est enregistré)…" if dry_run
+                                else "Enregistrement du bon en cours…")
             self.proc.setProgram(program); self.proc.setArguments(args); self.proc.start()
 
         def _count_ocr_warnings(self):
-            """Compte les lignes avec statut ANOMALIE."""
+            """Compte les lignes marquees « A verifier » (orange)."""
             count = 0
             for r in range(self.preview_table.rowCount()):
                 it = self.preview_table.item(r, self.COL_STATUT)
-                if it and it.text() == "ANOMALIE":
+                if it and it.text().startswith(LBL_WARN):
                     count += 1
             return count
+
+        def _table_total(self):
+            tof = getattr(self.tool_mod, "to_float", None) if self.tool_mod else None
+            if not tof:
+                return 0.0
+            tot = 0.0
+            for r in range(self.preview_table.rowCount()):
+                q = self.preview_table.item(r, self.COL_QTE)
+                p = self.preview_table.item(r, self.COL_PA)
+                tot += tof(q.text() if q else "0", 0.0) * tof(p.text() if p else "0", 0.0)
+            return tot
+
+        def _ask(self, title, html, yes_text, warn=False):
+            """Question Oui/Non avec de gros boutons explicites."""
+            box = QMessageBox(self)
+            box.setWindowTitle(title)
+            box.setIcon(QMessageBox.Icon.Warning if warn else QMessageBox.Icon.Question)
+            box.setTextFormat(Qt.TextFormat.RichText)
+            box.setText(html)
+            yes = box.addButton(yes_text, QMessageBox.ButtonRole.AcceptRole)
+            no = box.addButton("Non, revenir", QMessageBox.ButtonRole.RejectRole)
+            yes.setObjectName("Danger" if warn else "Save")
+            box.setDefaultButton(no if warn else yes)
+            box.exec()
+            return box.clickedButton() is yes
+
+        def _clear_bon(self):
+            """Remet l'ecran a zero pour le bon suivant."""
+            with self._suspend_cellchanged():
+                self.preview_table.setRowCount(0)
+            self._pv_manual.clear(); self._match_rows = {}; self._row_status = {}
+            self.excel_edit.clear(); self.f_refdoc.clear()
+            self.drop.set_file(None)
+            self.preview_count.setStyleSheet("")
+            self.preview_count.setText("Choisissez le bon suivant (étape 1).")
+            self._update_totals()
 
         def _confirm_no_dup(self):
             """Lance --check-dup. Si doublons trouves, demande confirmation.
             Retourne True si on peut continuer, False si annule."""
             if not self.script_path:
                 return True
+            tmp_cfg = tmp_lines = tmp_out = None
             try:
                 tmp_cfg, tmp_lines = self._write_tmp_config_and_lines()
                 _, tmp_out = tempfile.mkstemp(suffix=".json", prefix="primenf_dup_")
@@ -1493,20 +2032,19 @@ def _window_class():
                 if not dups:
                     return True
                 # Afficher les doublons
-                detail = "\n".join(
-                    "  • %s (%s, HT=%.2f, N°=%s)" % (
+                detail = "<br>".join(
+                    "•  Bon n° %s du %s — %s DA%s" % (
                         d.get("ref_piece") or d.get("nopiece"),
-                        str(d.get("date") or "")[:10],
-                        d.get("montant_ht") or 0,
-                        d.get("refdoc") or "")
+                        "/".join(reversed(str(d.get("date") or "")[:10].split("-"))),
+                        fmt_money(d.get("montant_ht") or 0),
+                        (" (n° fournisseur %s)" % d["refdoc"]) if d.get("refdoc") else "")
                     for d in dups[:5])
-                r = QMessageBox.warning(
-                    self, "Doublons potentiels",
-                    "%d bon(s) similaire(s) deja present(s) :\n%s\n\n"
-                    "Continuer quand meme ?" % (len(dups), detail),
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                    QMessageBox.StandardButton.No)
-                return r == QMessageBox.StandardButton.Yes
+                return self._ask(
+                    "Ce bon est peut-être déjà enregistré",
+                    "Un bon semblable existe déjà dans votre logiciel :<br><br>%s<br><br>"
+                    "L'enregistrer une deuxième fois <b>doublerait le stock</b>.<br><br>"
+                    "Enregistrer quand même ?" % detail,
+                    "Enregistrer quand même", warn=True)
             except Exception:  # noqa: BLE001
                 return True  # en cas d'erreur, ne pas bloquer
             finally:
@@ -1573,12 +2111,40 @@ def _window_class():
             self.tmp_lines_path = None
             self.proc = None
             self._set_running(False)
-            self.status.setText("Termine (code 0)." if code == 0
-                                else "Termine avec erreurs (code %s) — voir Journal." % code)
-            # Activer le bouton "Annuler" si import reel reussi
-            if code == 0 and self.current_mode == "real" and self._last_nopiece:
+            self._show_result(text, code)
+
+        def _show_result(self, text, code):
+            """Message clair apres un enregistrement (ou un test)."""
+            def num(key):
+                v = self.sum_fields[key].text()
+                return v if v and v != "—" else "0"
+            committed = "Import termine" in text and "commit" in text.lower()
+            if code != 0 or (self.current_mode == "real" and not committed):
+                self.status.setText("❌ Rien n'a été enregistré.")
+                QMessageBox.critical(
+                    self, "Le bon n'a pas été enregistré",
+                    "Rien n'a été modifié dans votre logiciel.\n\n"
+                    "Raison : %s\n\n(Détails : Réglages > Dernier import)"
+                    % friendly_error(text))
+                return
+            resume = ("%s nouvel(s) article(s) créé(s), %s déjà existant(s)\n"
+                      "Total : %s DA" % (num("crees"), num("existants"),
+                                         fmt_money(num("ht"))))
+            if self.current_mode != "real":
+                self.status.setText("✔ Test réussi — rien n'a été enregistré.")
+                QMessageBox.information(
+                    self, "Test réussi",
+                    "Tout est prêt : le bon peut être enregistré sans problème.\n\n"
+                    "%s\n\n(Rien n'a été enregistré pendant ce test.)" % resume)
+                return
+            if self._last_nopiece:
                 self.btn_undo.setEnabled(True)
-                self.btn_undo.setToolTip("Annuler NOPIECE=%s" % self._last_nopiece)
+            self.status.setText("✔ Bon enregistré. Vous pouvez passer au bon suivant.")
+            QMessageBox.information(
+                self, "Bon enregistré",
+                "✅  Le bon de réception est enregistré dans votre logiciel.\n\n%s\n\n"
+                "En cas d'erreur : bouton « Annuler le dernier bon »." % resume)
+            self._clear_bon()
 
         # ----- Rapprochement (--match) -----
         def run_match_action(self):
@@ -1586,17 +2152,23 @@ def _window_class():
             if self.proc is not None:
                 return
             if self.preview_table.rowCount() == 0:
-                QMessageBox.warning(self, "Table vide", "Chargez un fichier Excel d'abord."); return
-            if not self.f_database.text().strip():
-                QMessageBox.warning(self, "A corriger", "Renseignez la base Firebird (.FDB)."); return
+                QMessageBox.information(self, "Aucun article",
+                                        "Choisissez d'abord le bon du fournisseur (étape 1).")
+                return
+            if not self._db_configured():
+                QMessageBox.information(self, "Base non configurée",
+                                        "Indiquez d'abord votre base de données "
+                                        "(bouton « Réglages »).")
+                return
             if not self.script_path:
-                QMessageBox.warning(self, "A corriger", "Outil introuvable."); return
+                return
             try:
                 self.tmp_config_path, self.tmp_lines_path = self._write_tmp_config_and_lines()
             except Exception as exc:  # noqa: BLE001
-                QMessageBox.critical(self, "Erreur", "Preparation : %s" % exc); return
+                QMessageBox.critical(self, "Erreur", "Préparation impossible : %s" % exc); return
 
-            _, self._match_out_path = tempfile.mkstemp(suffix=".json", prefix="primenf_match_")
+            fd, self._match_out_path = tempfile.mkstemp(suffix=".json", prefix="primenf_match_")
+            os.close(fd)
             cli = ["--run-cli", "--config", self.tmp_config_path,
                    "--lines", self.tmp_lines_path, "--match", "--out", self._match_out_path]
             if getattr(sys, "frozen", False):
@@ -1612,7 +2184,7 @@ def _window_class():
             self.proc.finished.connect(self._on_match_finished)
             self.proc.errorOccurred.connect(self._on_proc_error)
             self._set_running(True)
-            self.status.setText("Rapprochement en cours…")
+            self.status.setText("Recherche des articles déjà présents dans votre base…")
             self.proc.setProgram(program); self.proc.setArguments(args); self.proc.start()
 
         def _on_match_finished(self, code, _st):
@@ -1625,14 +2197,23 @@ def _window_class():
             self.tmp_config_path = None; self.tmp_lines_path = None
 
             if code != 0:
-                self.status.setText("Rapprochement echoue — voir Journal."); return
+                self.status.setText("⚠ Impossible de rechercher les articles existants : %s"
+                                    % friendly_error(self.log.toPlainText()))
+                return
 
             try:
-                result = json.load(open(self._match_out_path, encoding="utf-8"))
+                with open(self._match_out_path, encoding="utf-8") as fh:
+                    result = json.load(fh)
                 self._apply_match_results(result)
-                self.status.setText("Rapprochement termine.")
+                st = [r.get("status") for r in result]
+                n_new, n_ex, n_m = st.count("new"), st.count("exact"), st.count("matched")
+                msg = "✔ Recherche terminée : %d déjà existant(s), %d nouveau(x)" % (n_ex, n_new)
+                if n_m:
+                    msg += (", %d retrouvé(s) en jaune — vérifiez-les (clic droit si ce "
+                            "n'est pas le bon article)" % n_m)
+                self.status.setText(msg + ".")
             except Exception as exc:  # noqa: BLE001
-                self.status.setText("Erreur lecture resultats : %s" % exc)
+                self.status.setText("Erreur de lecture des résultats : %s" % exc)
             finally:
                 if os.path.isfile(self._match_out_path):
                     try: os.remove(self._match_out_path)
@@ -1676,12 +2257,15 @@ def _window_class():
                         if it:
                             it.setBackground(bg)
 
-                    # Colonne Statut
+                    # Colonne Etat (libelle simple)
+                    label = STATUS_LABELS.get(status, LBL_NEW)
+                    self._row_status[r] = label
                     stat_it = self.preview_table.item(r, self.COL_STATUT)
                     if stat_it:
-                        stat_it.setText(status)
+                        stat_it.setText(label)
 
-                    # Colonne Match (ref + designation abrege + prix actuel)
+                    # Colonne « Article existant » (ref + designation + prix actuel).
+                    # Le « PA=… » sert aussi a l'alerte d'ecart de prix.
                     match_it = self.preview_table.item(r, self.COL_MATCH)
                     if match_it:
                         if match_ref:
@@ -1690,23 +2274,8 @@ def _window_class():
                         else:
                             match_it.setText("")
 
-                    # Alerte prix : si matched/exact et ecart > seuil
-                    if status in ("exact", "matched") and match_pa:
-                        pa_it = self.preview_table.item(r, self.COL_PA)
-                        pa = tof(pa_it.text() if pa_it else "0", 0.0)
-                        seuil = float(self.f_maj_seuil.value())
-                        if pa > 0 and seuil > 0:
-                            diff_pct = abs(pa - match_pa) / match_pa * 100 if match_pa else 0
-                            if diff_pct > seuil:
-                                if stat_it:
-                                    stat_it.setText("ALERTE PRIX +%.0f%%" % diff_pct)
-                                    stat_it.setBackground(COLOR_WARN)
-
+            # Alerte (orange) : quantite/prix a 0 ou prix tres different de l'habitude.
             self._flag_ocr_anomalies()
-            if self._match_rows:
-                self.status.setText(
-                    "Rapprochement termine. Clic droit sur une ligne jaune pour "
-                    "refuser un mauvais rapprochement (creer un nouvel article).")
 
         # ----- Refuser / accepter un rapprochement (clic droit) -----
         def _show_table_menu(self, pos):
@@ -1717,14 +2286,14 @@ def _window_class():
             info = self._match_rows.get(r)
             menu = QMenu(self)
             if info and info.get("state") == "accepted":
-                a = menu.addAction("Ce n'est pas le meme article — creer un nouvel article")
+                a = menu.addAction("✖  Ce n'est pas le même article — créer un nouvel article")
                 a.triggered.connect(lambda _=False, row=r: self._reject_match(row))
             elif info and info.get("state") == "rejected":
-                a = menu.addAction("Finalement, utiliser l'article existant trouve (%s)"
+                a = menu.addAction("✔  Finalement, c'est bien l'article existant (%s)"
                                    % info["match"])
                 a.triggered.connect(lambda _=False, row=r: self._accept_match(row))
             else:
-                a = menu.addAction("Aucun rapprochement a modifier sur cette ligne")
+                a = menu.addAction("Rien à changer sur cette ligne")
                 a.setEnabled(False)
             menu.exec(self.preview_table.viewport().mapToGlobal(pos))
 
@@ -1747,12 +2316,13 @@ def _window_class():
                     ref_it.setText(info["orig"])
                 stat_it = self.preview_table.item(row, self.COL_STATUT)
                 if stat_it:
-                    stat_it.setText("nouveau (refuse)")
+                    stat_it.setText(LBL_NEW)
+            self._row_status[row] = LBL_NEW
             info["state"] = "rejected"
             self._set_row_color(row, COLOR_NEW)
             self._flag_ocr_anomalies()
-            self.status.setText("Ligne %d : rapprochement refuse — un nouvel article "
-                                "sera cree (ref. %s)." % (row + 1, info["orig"]))
+            self.status.setText("Ligne %d : ce sera un nouvel article (référence %s)."
+                                % (row + 1, info["orig"]))
 
         def _accept_match(self, row):
             """Re-applique le rapprochement (revient sur un refus)."""
@@ -1765,25 +2335,26 @@ def _window_class():
                     ref_it.setText(info["match"])
                 stat_it = self.preview_table.item(row, self.COL_STATUT)
                 if stat_it:
-                    stat_it.setText("matched")
+                    stat_it.setText(LBL_MATCHED)
+            self._row_status[row] = LBL_MATCHED
             info["state"] = "accepted"
             self._set_row_color(row, COLOR_MATCHED)
             self._flag_ocr_anomalies()
-            self.status.setText("Ligne %d : article existant utilise (ref. %s)."
+            self.status.setText("Ligne %d : l'article existant sera utilisé (référence %s)."
                                 % (row + 1, info["match"]))
 
         # ----- Annuler le dernier import -----
         def cancel_last_import(self):
             if not self._last_nopiece:
-                QMessageBox.warning(self, "Aucun import", "Aucun import enregistre dans cette session.")
+                QMessageBox.information(self, "Rien à annuler",
+                                        "Aucun bon n'a été enregistré depuis l'ouverture "
+                                        "du logiciel.")
                 return
-            ok = QMessageBox.question(
-                self, "Confirmer l'annulation",
-                "Annuler le bon NOPIECE=%s ?\n\nCela marque le bon comme ANNULE "
-                "et le stock sera repris." % self._last_nopiece,
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No)
-            if ok != QMessageBox.StandardButton.Yes:
+            if not self._ask("Annuler le dernier bon ?",
+                             "Le dernier bon enregistré sera marqué <b>annulé</b> dans "
+                             "votre logiciel, et le stock remis comme avant.<br><br>"
+                             "Les articles créés restent dans votre liste d'articles.",
+                             "Oui, annuler ce bon", warn=True):
                 return
             if not self.script_path:
                 QMessageBox.warning(self, "Erreur", "Outil introuvable."); return
@@ -1822,11 +2393,17 @@ def _window_class():
                 except OSError: pass
                 self._undo_tmp_cfg = None
             if code == 0:
-                self.status.setText("Annulation effectuee (NOPIECE=%s)." % self._last_nopiece)
+                self.status.setText("✔ Le dernier bon a été annulé, le stock est remis comme avant.")
+                QMessageBox.information(self, "Bon annulé",
+                                        "Le dernier bon a été annulé.\n"
+                                        "Le stock est remis comme avant.")
                 self._last_nopiece = None
                 self.btn_undo.setEnabled(False)
             else:
-                self.status.setText("Annulation echouee (code %s) — voir Journal." % code)
+                self.status.setText("❌ L'annulation n'a pas pu être faite.")
+                QMessageBox.critical(self, "Annulation impossible",
+                                     "Le bon n'a pas pu être annulé : %s"
+                                     % friendly_error(self.log.toPlainText()))
 
         # ----- Creer un modele Excel -----
         def make_template_action(self):
@@ -2153,14 +2730,15 @@ def _window_class():
                 self.load_preview(path)
 
         def _set_running(self, running):
-            self.busy.setRange(0, 0) if running else self.busy.setRange(0, 1)
-            if not running:
-                self.busy.setValue(0)
+            self.busy.setVisible(running)
             for b in (self.btn_preview, self.btn_import, self.btn_test, self.btn_load_lists,
                       self.btn_match, self.btn_clean, self.btn_repair, self.btn_template,
-                      self.btn_sync_bc, self.btn_apply_bc, self.adv):
+                      self.btn_sync_bc, self.btn_apply_bc, self.drop, self.btn_settings):
                 b.setEnabled(not running)
+            self.btn_cancel.setVisible(running)
             self.btn_cancel.setEnabled(running)
+            QApplication.setOverrideCursor(Qt.CursorShape.BusyCursor) if running \
+                else QApplication.restoreOverrideCursor()
 
         def _reset_summary(self, dry):
             self.summary_state.setText("Apercu en cours…" if dry else "Import en cours…")
@@ -2211,9 +2789,45 @@ def _window_class():
     return MainWindow
 
 
-def build_gui():
+def _setup_app():
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QFont, QIcon
     from PySide6.QtWidgets import QApplication
+    if sys.platform.startswith("win"):
+        # Icone propre dans la barre des taches (sinon : icone de Python).
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+                "PrimeOffice.PrimeImport")
+        except Exception:  # noqa: BLE001
+            pass
     app = QApplication.instance() or QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
+    app.setApplicationVersion(APP_VERSION)
+    app.setStyle("Fusion")
+    # Theme CLAIR force (le mode sombre de Windows rendrait le texte illisible).
+    try:
+        app.styleHints().setColorScheme(Qt.ColorScheme.Light)
+    except Exception:  # noqa: BLE001
+        pass
+    app.setPalette(app.style().standardPalette())
+    app.setFont(QFont("Segoe UI", 12))
+    app.setStyleSheet(APP_QSS.replace(
+        "@ASSETS@", resource_path("assets").replace("\\", "/")))
+    ico = resource_path("assets", "app.ico")
+    if os.path.isfile(ico):
+        app.setWindowIcon(QIcon(ico))
+    return app
+
+
+def build_gui():
+    app = _setup_app()
+    if licence.licence_required():
+        info = licence.current_licence()
+        if not info.ok:
+            reason = "" if not licence.saved_key() else info.message
+            if not _activation_dialog_class()(None, reason).exec():
+                return 0
     win = _window_class()()
     win.show()
     return app.exec()
@@ -2223,14 +2837,22 @@ def main():
     return build_gui()
 
 
+def _cli_licence_ok():
+    """Les modes internes (--run-*) sont aussi proteges par la licence."""
+    if not licence.licence_required():
+        return True
+    info = licence.current_licence()
+    if not info.ok:
+        print("Licence : %s" % info.message)
+        return False
+    return True
+
+
 if __name__ == "__main__":
-    if "--run-cli" in sys.argv:
-        rest = [a for a in sys.argv[1:] if a != "--run-cli"]
-        sys.exit(run_cli(rest))
-    if "--run-clean" in sys.argv:
-        rest = [a for a in sys.argv[1:] if a != "--run-clean"]
-        sys.exit(run_clean(rest))
-    if "--run-repair" in sys.argv:
-        rest = [a for a in sys.argv[1:] if a != "--run-repair"]
-        sys.exit(run_repair(rest))
+    for flag, runner in (("--run-cli", run_cli), ("--run-clean", run_clean),
+                         ("--run-repair", run_repair)):
+        if flag in sys.argv:
+            if not _cli_licence_ok():
+                sys.exit(3)
+            sys.exit(runner([a for a in sys.argv[1:] if a != flag]))
     sys.exit(main())

@@ -1,4 +1,6 @@
-# primenf — Import Bon de Réception depuis Excel fournisseur
+# Prime Import — Import des bons fournisseurs (Excel / PDF)
+
+> **Application Windows** avec installeur et activation : voir [Application Windows « Prime Import »](#application-windows--prime-import--installeur--activation).
 
 Outil en ligne de commande qui importe **directement dans la base Firebird**
 de la gestion commerciale un fichier **Excel envoyé par le fournisseur**, sous
@@ -406,42 +408,106 @@ py -3.11 -m pip install -r requirements-gui.txt
 py -3.11 import_bon_reception_gui.py
 ```
 
-Empaquetage en exécutable Windows (`.exe`) avec PyInstaller :
+## Application Windows « Prime Import » (installeur + activation)
 
-```bat
-py -3.11 -m pip install pyinstaller -r requirements-gui.txt
-py -3.11 -m PyInstaller --onefile --windowed --name ImportBonReception ^
-    --collect-all openpyxl --collect-all et_xmlfile --collect-all fdb ^
-    --add-data "import_bon_reception.py;." ^
-    --add-data "nettoyer_articles.py;." ^
-    --add-data "reparer_encodage.py;." import_bon_reception_gui.py
+L'interface est distribuée comme une vraie application Windows : un
+**installeur** (`PrimeImport-Setup-2.0.0.exe`) qui crée les raccourcis
+(menu Démarrer + bureau) et un désinstalleur, et une **clé d'activation** par
+ordinateur.
+
+### Pour le client (l'utilisateur)
+
+1. Lancer `PrimeImport-Setup-…exe` → *Suivant* → *Installer*.
+2. Au premier lancement, la fenêtre **« Activer Prime Import »** affiche un
+   **Code PC** (ex. `PSVH-YFYW-6F53-EOTT`) avec un bouton *Copier le code* :
+   l'envoyer au vendeur (WhatsApp, SMS…).
+3. Coller la clé reçue (bouton *Coller la clé*) → **Activer**.
+4. Première configuration : choisir la base `.FDB` (ou le serveur) →
+   *Tester la connexion*. C'est fait une seule fois.
+
+Ensuite, l'écran principal tient en **3 étapes** : (1) glisser ou choisir le
+bon du fournisseur, Excel ou PDF ; (2) choisir le fournisseur ; (3) vérifier
+les lignes (couleurs : vert = existe déjà, jaune = retrouvé, rose = nouveau,
+orange = à vérifier) puis **✔ Enregistrer le bon**. La recherche des articles
+existants est automatique. Tous les réglages techniques et les outils
+(codes-barres, réparation de l'arabe, modèle Excel…) sont dans **⚙ Réglages**.
+
+> **Avertissement SmartScreen** : tant que l'installeur n'est pas signé avec un
+> certificat de signature de code (payant), Windows peut afficher « Windows a
+> protégé votre ordinateur ». Cliquer *Informations complémentaires* →
+> *Exécuter quand même*. Un certificat « code signing » supprime ce message.
+
+### Pour vous (le vendeur) : les clés d'activation
+
+Les clés sont **signées** (Ed25519) : l'application ne contient que la clé
+*publique*, elle vérifie les clés mais ne peut pas en fabriquer. Une clé ne
+fonctionne que sur l'ordinateur dont elle porte le Code PC.
+
+**Une seule fois**, sur votre PC :
+
+```powershell
+py gestion_licences.py init
 ```
 
-> Les `--collect-all openpyxl/et_xmlfile/fdb` sont **indispensables** : ces
-> modules sont chargés dynamiquement par la GUI, donc PyInstaller ne les
-> embarque pas tout seul. Sans eux, l'exe affiche « module openpyxl non
-> installé ».
+Cela crée :
+- `PRIVE\licence_private.pem` — **votre clé secrète**. Ne la donnez jamais,
+  ne la mettez jamais sur GitHub (le dossier `PRIVE/` est exclu par
+  `.gitignore`). **Sauvegardez-la** (clé USB) : si vous la perdez, vous ne
+  pourrez plus créer de clés pour la version installée chez vos clients.
+- `licence_public.txt` — intégrée à l'application lors du build (peut être
+  versionnée).
 
-Le plus simple : double-cliquez **`build_exe.bat`** (il utilise `py -3.11`)
-ou lancez **`build_exe.ps1`** sous PowerShell.
-L'exécutable est créé dans `dist\ImportBonReception.exe`.
+**Pour chaque client**, double-cliquez / lancez :
 
-### Distribuer l'exe sur d'autres PC
+```powershell
+py gestion_licences.py
+```
 
-L'`.exe` (`--onefile`) embarque Python, PySide6 et les scripts : **un seul
-fichier à copier**. Sur chaque PC cible :
+Une petite fenêtre demande le **Code PC** du client, son **nom** (affiché dans
+son application) et la **durée** (*À vie*, ou un nombre de jours pour un
+essai / abonnement). *Créer la clé* → *Copier la clé* → l'envoyer au client.
+En ligne de commande :
+`py gestion_licences.py cle --code PSVH-YFYW-6F53-EOTT --nom "Papeterie X" --jours 365`.
+
+Bon à savoir :
+- Le Code PC dépend de l'installation de Windows : après une **réinstallation
+  de Windows**, le client a un nouveau code → nouvelle clé.
+- La licence n'est exigée que dans l'application installée ; en lançant les
+  sources Python (`py import_bon_reception_gui.py`) elle ne l'est pas
+  (sauf avec la variable `PRIME_FORCE_LICENCE=1`, pour tester).
+
+### Construire l'application et l'installeur
+
+Prérequis (une fois) : Python, la paire de clés (`gestion_licences.py init`)
+et **Inno Setup 6** (gratuit : https://jrsoftware.org/isdl.php).
+
+```powershell
+powershell -ExecutionPolicy Bypass -File build_exe.ps1
+```
+(ou double-clic sur `build_exe.bat`)
+
+Résultat :
+- `dist\PrimeImport\PrimeImport.exe` — l'application (dossier complet) ;
+- `installeur\PrimeImport-Setup-2.0.0.exe` — **le fichier à donner aux
+  clients**.
+
+Le numéro de version vient de `APP_VERSION` dans
+`import_bon_reception_gui.py` ; augmentez-le à chaque nouvelle version
+(l'installeur met à jour une installation existante sans perdre les réglages
+ni la licence). L'icône se régénère avec `py outils/generer_icone.py`.
+
+> L'application est construite en mode « dossier » (`--onedir`) : elle
+> démarre bien plus vite qu'un `.exe` unique, qui devait se décompresser à
+> chaque lancement.
+
+### Distribuer sur d'autres PC
 
 - **Firebird requis pour la connexion** : `fdb` charge `fbclient.dll`. Les PC
-  qui font tourner le logiciel de gestion l'ont déjà. Sinon, copiez
-  `fbclient.dll` à côté de l'exe et indiquez son chemin dans le champ
-  *« Librairie cliente Firebird »* (ou `fb_client_library` du config).
-- **⚠ Même architecture (32/64 bits)** que `fbclient.dll` : un exe 64 bits ne
-  peut pas charger un `fbclient.dll` 32 bits. Firebird 2.5 est souvent
-  **32 bits** → construisez avec un **Python 32 bits**.
-- **Réglages par PC** : la GUI mémorise ses réglages (base, charset…) par
-  utilisateur. Configurez une fois par poste ; gardez **Charset = WIN1256**.
-- **Affichage de l'arabe** : cela dépend de Windows sur le PC (paramètres
-  régionaux système = arabe, « UTF-8 bêta » décoché), pas de l'exe.
-
-> Gardez `import_bon_reception.py` et `nettoyer_articles.py` dans le même dossier
-> que la GUI (ou bundlés via `--add-data`).
+  qui font tourner le logiciel de gestion l'ont déjà. Sinon, indiquez son
+  chemin dans *Réglages → Base de données → Librairie Firebird*.
+- **⚠ Même architecture (32/64 bits)** que `fbclient.dll` : une application
+  64 bits ne peut pas charger un `fbclient.dll` 32 bits. Firebird 2.5 est
+  souvent **32 bits** → construisez avec un Python 32 bits
+  (`.\build_exe.ps1 -Py "py -3.11-32"`).
+- **Affichage de l'arabe** : dépend de Windows (paramètres régionaux système =
+  arabe, « UTF-8 bêta » décoché), pas de l'application.

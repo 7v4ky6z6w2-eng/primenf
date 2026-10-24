@@ -6,3 +6,5 @@ PySide6>=6.5
 pikepdf>=8
 pdfplumber>=0.10
 fonttools>=4.40
+# Verification des cles d'activation (signature Ed25519).
+cryptography>=41
