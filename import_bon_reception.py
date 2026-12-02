@@ -657,7 +657,7 @@ _GENERIC_WORDS = {
 
 def build_article_index(cur):
     """Index memoire des articles existants par numero-token (une requete).
-    Retourne (by_number, exact_refs, prix_achat_by_ref, common_words).
+    Retourne (by_number, exact_refs, prix_achat_by_ref, common_words, desigs).
     common_words : mots presents dans beaucoup d'articles (categories generiques
     comme 'feutre', 'gomme', 'compas') -> non-discriminants, exclus du calcul de
     similarite pour eviter les faux rapprochements par simple coincidence de
@@ -694,11 +694,12 @@ def build_article_index(cur):
         entry = (ref, desig, sig)
         for n in nums:
             by_number.setdefault(n, []).append(entry)
-    return by_number, exact_refs, prix, common_words
+    desigs = {ref: desig for ref, desig, _pa in rows}
+    return by_number, exact_refs, prix, common_words, desigs
 
 
 def best_match_for_line(line, by_number, exact_refs, prix,
-                        min_score=0.60, common_words=None):
+                        min_score=0.60, common_words=None, desigs=None):
     """Pour une ligne fournisseur, retourne le rapprochement {ref_exists,
     match_ref, match_designation, match_score, match_prix_achat, status}.
 
@@ -712,7 +713,8 @@ def best_match_for_line(line, by_number, exact_refs, prix,
          score plus prudent)."""
     ref = line["ref_art"]
     if ref in exact_refs:
-        return {"ref_exists": True, "match_ref": ref, "match_designation": None,
+        return {"ref_exists": True, "match_ref": ref,
+                "match_designation": (desigs or {}).get(ref),
                 "match_score": 1.0, "match_prix_achat": prix.get(ref),
                 "status": "exact"}
 
@@ -1147,16 +1149,16 @@ def mode_match(cfg, lines, out_path):
     con = connect(cfg)
     try:
         cur = con.cursor()
-        by_number, exact_refs, prix, common_words = build_article_index(cur)
+        by_number, exact_refs, prix, common_words, desigs = build_article_index(cur)
         min_score = float(cfg.get("match_min_score", 0.60))
         result = []
         for ln in lines:
             if auto:
                 m = best_match_for_line(ln, by_number, exact_refs, prix,
-                                        min_score, common_words)
+                                        min_score, common_words, desigs)
             elif ln["ref_art"] in exact_refs:
                 m = {"ref_exists": True, "match_ref": ln["ref_art"],
-                     "match_designation": None, "match_score": 1.0,
+                     "match_designation": desigs.get(ln["ref_art"]), "match_score": 1.0,
                      "match_prix_achat": prix.get(ln["ref_art"]), "status": "exact"}
             else:
                 m = {"ref_exists": False, "match_ref": None, "match_designation": None,

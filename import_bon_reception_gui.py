@@ -36,7 +36,7 @@ import traceback
 import licence
 
 APP_NAME = "Prime Import"
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.2.0"
 
 # Dossiers ou NetFact2 range ses bases (le premier qui existe est utilise).
 DATA_DIRS = [r"C:\Oransof\NetFact2\Data", r"C:\Oransoft\NetFact2\Data",
@@ -575,6 +575,14 @@ def _window_class():
         "Existe déjà", "Retrouvé", "Nouveau", "À vérifier")
     STATUS_LABELS = {"exact": LBL_EXACT, "matched": LBL_MATCHED, "new": LBL_NEW}
 
+    from PySide6.QtWidgets import QStyledItemDelegate
+
+    class MiddleElideDelegate(QStyledItemDelegate):
+        """Coupe le texte trop long au milieu plutot qu'a la fin."""
+        def initStyleOption(self, option, index):
+            super().initStyleOption(option, index)
+            option.textElideMode = Qt.TextElideMode.ElideMiddle
+
     class DropZone(QFrame):
         """Zone « glissez le fichier ici » + bouton Choisir."""
         EXTS = (".xlsx", ".xlsm", ".pdf")
@@ -692,6 +700,7 @@ def _window_class():
             self._build_ui()
             self._apply_defaults_from_tool()
             self._load_settings()
+            self._sync_arrondi_widgets()      # cases d'arrondi <- reglage enregistre
             self._refresh_script_banner()
 
             # Repondu des signaux apres construction complete
@@ -726,7 +735,7 @@ def _window_class():
             self.f_raison = QLineEdit()
             self.f_raison.setPlaceholderText("Nom du fournisseur (si creation)")
             self.f_code_depot = QComboBox(); self.f_code_depot.setEditable(True)
-            self.f_code_depot.setPlaceholderText("Code depot — vide = aucun")
+            self.f_code_depot.lineEdit().setPlaceholderText("Aucun (par défaut)")
 
             self.f_host = QLineEdit()
             self.f_host.setPlaceholderText("Laisser vide si la base est sur ce PC")
@@ -871,16 +880,25 @@ def _window_class():
             self.preview_table.setHorizontalHeaderLabels([
                 "Référence", "Désignation", "Quantité", "Prix d'achat", "Prix de vente",
                 "TVA %", "Famille", "Code-barres", "MAJ prix achat",
-                "État", "Article existant", "Total"])
+                "État", "Article dans votre logiciel", "Total"])
             self.preview_table.setEditTriggers(
                 QAbstractItemView.EditTrigger.DoubleClicked |
                 QAbstractItemView.EditTrigger.EditKeyPressed |
                 QAbstractItemView.EditTrigger.AnyKeyPressed)
             self.preview_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
             self.preview_table.verticalHeader().setDefaultSectionSize(38)
+            # Colonne « Article dans votre logiciel » : texte trop long coupe au
+            # MILIEU (debut du nom ET prix visibles) ; texte complet au survol.
+            self._match_delegate = MiddleElideDelegate(self.preview_table)
+            self.preview_table.setItemDelegateForColumn(self.COL_MATCH, self._match_delegate)
+            self.preview_table.horizontalHeaderItem(self.COL_MATCH).setToolTip(
+                "L'article de votre logiciel auquel la ligne correspond, "
+                "avec son prix d'achat actuel.")
+            self.preview_table.setWordWrap(False)
             hh = self.preview_table.horizontalHeader()
             hh.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
             hh.setSectionResizeMode(self.COL_DESIG, QHeaderView.ResizeMode.Stretch)
+            hh.setSectionResizeMode(self.COL_MATCH, QHeaderView.ResizeMode.Stretch)
             hh.setMinimumSectionSize(90)
             self._famille_delegate = FamilleDelegate(parent=self.preview_table)
             self.preview_table.setItemDelegateForColumn(self.COL_FAM, self._famille_delegate)
@@ -955,7 +973,7 @@ def _window_class():
 
         def _apply_column_mode(self, show_all):
             simple = {self.COL_REF, self.COL_DESIG, self.COL_QTE, self.COL_PA,
-                      self.COL_PV, self.COL_STATUT}
+                      self.COL_PV, self.COL_STATUT, self.COL_MATCH}
             for c in range(self.preview_table.columnCount()):
                 self.preview_table.setColumnHidden(c, not show_all and c not in simple)
 
@@ -971,8 +989,8 @@ def _window_class():
             # 1) Base de donnees
             w = QWidget(); v = QVBoxLayout(w); v.setContentsMargins(18, 16, 18, 16); v.setSpacing(12)
             intro = QLabel("En général, il suffit de cliquer sur <b>« Trouver ma base "
-                           "automatiquement »</b>. Le logiciel cherche dans "
-                           "<b style='white-space:nowrap'>%s</b>."
+                           "automatiquement »</b>. Le logiciel cherche dans :<br>"
+                           "<b>%s</b>"
                            "<br>Base sur un autre ordinateur (serveur) : indiquez le nom "
                            "ou l'adresse du serveur, et le chemin de la base <b>tel qu'il "
                            "est sur le serveur</b>." % DEFAULT_DATA_DIR)
@@ -991,14 +1009,15 @@ def _window_class():
             b = QPushButton("Parcourir…"); b.clicked.connect(self.pick_fdb); dbrow.addWidget(b)
             f.addRow("Chemin de la base", self._wrap(dbrow))
             f.addRow("Serveur (vide = ce PC)", self.f_host)
-            f.addRow("Port", self.f_port)
-            f.addRow("Utilisateur", self.f_user)
-            f.addRow("Mot de passe", self.f_password)
-            f.addRow("Encodage (arabe : WIN1256)", self.f_charset)
+            t = self._tech_section(f)
+            t.addRow("Port", self.f_port)
+            t.addRow("Utilisateur", self.f_user)
+            t.addRow("Mot de passe", self.f_password)
+            t.addRow("Encodage (arabe : WIN1256)", self.f_charset)
             rc = QHBoxLayout(); rc.addWidget(self.f_fbclient, 1)
             bb = QPushButton("…"); bb.setFixedWidth(48); bb.clicked.connect(self.pick_fbclient)
             rc.addWidget(bb)
-            f.addRow("Librairie Firebird (facultatif)", self._wrap(rc))
+            t.addRow("Librairie Firebird", self._wrap(rc))
             v.addLayout(f)
             trow = QHBoxLayout()
             self.btn_test = QPushButton("Tester la connexion"); self.btn_test.setObjectName("Primary")
@@ -1013,12 +1032,9 @@ def _window_class():
             v.addStretch(1)
             tabs.addTab(w, "Base de données")
 
-            # 2) Bon de reception
-            tabs.addTab(self._tab_bon(), "Bon de réception")
-
-            # 3) Articles et prix
-            sa = QScrollArea(); sa.setWidgetResizable(True); sa.setWidget(self._tab_articles())
-            tabs.addTab(sa, "Articles et prix")
+            # 2) Bon et articles (l'essentiel visible, le technique replie)
+            sa = QScrollArea(); sa.setWidgetResizable(True); sa.setWidget(self._tab_bon_articles())
+            tabs.addTab(sa, "Bon et articles")
 
             # 4) Outils
             tabs.addTab(self._tab_outils(), "Outils")
@@ -1051,43 +1067,109 @@ def _window_class():
             self._save_settings()
             self._refresh_licence_ui()
 
-        def _tab_bon(self):
+        def _tech_section(self, form):
+            """Ajoute a 'form' une section « Reglages techniques » repliee ;
+            renvoie le QFormLayout ou ranger les reglages techniques."""
+            btn = QPushButton("▸  Réglages techniques"); btn.setObjectName("Ghost")
+            btn.setCheckable(True)
+            box = QWidget(); t = QFormLayout(box)
+            t.setContentsMargins(0, 4, 0, 0); t.setVerticalSpacing(10); t.setHorizontalSpacing(14)
+            t.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            note = QLabel("À ne modifier que si votre installateur vous le demande.")
+            note.setObjectName("Warn"); note.setWordWrap(True)
+            t.addRow(note)
+            box.setVisible(False)
+
+            def toggle(on):
+                box.setVisible(on)
+                btn.setText(("▾  " if on else "▸  ") + "Réglages techniques")
+            btn.toggled.connect(toggle)
+            form.addRow(btn)
+            form.addRow(box)
+            return t
+
+        def _tab_bon_articles(self):
             w = QWidget(); f = QFormLayout(w)
             f.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
             f.setContentsMargins(18, 16, 18, 16); f.setVerticalSpacing(12)
+            intro = QLabel("Les prix de vente proposés restent modifiables dans le tableau, "
+                           "ligne par ligne, avant d'enregistrer.")
+            intro.setObjectName("Hint"); intro.setWordWrap(True)
+            f.addRow(intro)
+            f.addRow("Marge sur le prix d'achat", self.f_marge)
+            f.addRow("Famille des nouveaux articles", self.f_default_famille)
             f.addRow("Dépôt", self.f_code_depot)
-            f.addRow("Nom d'un nouveau fournisseur", self.f_raison)
-            f.addRow("", self.f_create_tiers)
-            f.addRow("Type de pièce", self.f_code_type_piece)
+
+            t = self._tech_section(f)
+            t.addRow(QLabel("<b>Prix de vente</b>"))
+            t.addRow("", self.f_prix_vente_auto)
+            t.addRow(QLabel("Arrondi du prix de vente (vers le haut) :"))
+            t.addRow(self._arrondi_widget())
+            t.addRow(QLabel("<b>Articles et familles</b>"))
+            t.addRow("TVA par défaut", self.f_default_tva)
+            t.addRow("Nom de la famille par défaut", self.f_default_famille_int)
+            t.addRow("", self.f_match_famille)
+            t.addRow("", self.f_create_familles)
+            t.addRow("", self.f_calc_ttc)
+            t.addRow("", self.f_maj_code_barres)
+            t.addRow("", self.f_barcode_ref)
+            t.addRow("", self.f_ref_designation)
+            t.addRow("", self.f_match_par_desig)
+            t.addRow("Alerte si le prix d'achat change de plus de", self.f_maj_seuil)
+            t.addRow(QLabel("<b>Fournisseur et bon</b>"))
+            t.addRow("Nom d'un nouveau fournisseur", self.f_raison)
+            t.addRow("", self.f_create_tiers)
+            t.addRow("Type de pièce", self.f_code_type_piece)
+            t.addRow(QLabel("<b>Avancé</b>"))
+            t.addRow("Colonne prix (Excel)", self.f_colonne_prix)
+            t.addRow("Unité par défaut — code", self.f_default_unite)
+            t.addRow("Unité par défaut — nom", self.f_default_unite_int)
+            t.addRow("Seuil ID réservés", self.f_reserved)
             return w
 
-        def _tab_articles(self):
-            w = QWidget(); f = QFormLayout(w)
-            f.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-            f.setContentsMargins(18, 16, 18, 16); f.setVerticalSpacing(10)
-            f.addRow(QLabel("<b>Prix de vente des nouveaux articles</b>"))
-            f.addRow("", self.f_prix_vente_auto)
-            f.addRow("Marge", self.f_marge)
-            f.addRow("Arrondi (seuil:pas)", self.f_arrondi)
-            f.addRow(QLabel("<b>Familles</b>"))
-            f.addRow("Famille par défaut", self.f_default_famille)
-            f.addRow("Nom de la famille par défaut", self.f_default_famille_int)
-            f.addRow("", self.f_match_famille)
-            f.addRow("", self.f_create_familles)
-            f.addRow(QLabel("<b>Articles</b>"))
-            f.addRow("TVA par défaut", self.f_default_tva)
-            f.addRow("", self.f_calc_ttc)
-            f.addRow("", self.f_maj_code_barres)
-            f.addRow("", self.f_barcode_ref)
-            f.addRow("", self.f_ref_designation)
-            f.addRow("", self.f_match_par_desig)
-            f.addRow("Alerte si le prix d'achat change de plus de", self.f_maj_seuil)
-            f.addRow(QLabel("<b>Avancé</b>"))
-            f.addRow("Colonne prix (Excel)", self.f_colonne_prix)
-            f.addRow("Unité par défaut — code", self.f_default_unite)
-            f.addRow("Unité par défaut — nom", self.f_default_unite_int)
-            f.addRow("Seuil ID réservés", self.f_reserved)
-            return w
+        # ---- arrondi en 3 lignes claires (stocke dans f_arrondi) -------- #
+        def _arrondi_widget(self):
+            def spin(maxi):
+                sp = QSpinBox(); sp.setRange(1, maxi); sp.setSuffix(" DA")
+                sp.valueChanged.connect(self._arrondi_changed)
+                return sp
+            self.arr_s1, self.arr_p1 = spin(1000000), spin(100000)
+            self.arr_s2, self.arr_p2 = spin(1000000), spin(100000)
+            self.arr_p3 = spin(100000)
+            g = QGridLayout(); g.setHorizontalSpacing(8); g.setVerticalSpacing(8)
+            rows = [("Moins de", self.arr_s1, self.arr_p1),
+                    ("Jusqu'à", self.arr_s2, self.arr_p2),
+                    ("Au-delà", None, self.arr_p3)]
+            for i, (lab, seuil, pas) in enumerate(rows):
+                g.addWidget(QLabel(lab), i, 0)
+                if seuil is not None:
+                    g.addWidget(seuil, i, 1)
+                g.addWidget(QLabel("→ arrondir à"), i, 2)
+                g.addWidget(pas, i, 3)
+            g.setColumnStretch(4, 1)
+            return self._wrap(g)
+
+        def _sync_arrondi_widgets(self):
+            """f_arrondi (texte « 200:5, 1000:10, *:50 ») -> les 5 cases."""
+            if not hasattr(self, "arr_s1"):
+                return
+            tiers = parse_arrondi(self.f_arrondi.text())
+            fixed = [t for t in tiers if t[0] is not None][:2]
+            while len(fixed) < 2:
+                fixed.append([fixed[-1][0] * 5 if fixed else 200, 10])
+            last = next((t[1] for t in tiers if t[0] is None), tiers[-1][1])
+            vals = (fixed[0][0], fixed[0][1], fixed[1][0], fixed[1][1], last)
+            for sp, v in zip((self.arr_s1, self.arr_p1, self.arr_s2, self.arr_p2, self.arr_p3), vals):
+                sp.blockSignals(True); sp.setValue(int(v)); sp.blockSignals(False)
+
+        def _arrondi_changed(self, *_):
+            """Les 5 cases -> f_arrondi, puis recalcul des prix de vente."""
+            s1, s2 = self.arr_s1.value(), self.arr_s2.value()
+            if s2 <= s1:
+                s2 = s1 + 1
+            self.f_arrondi.setText("%d:%d, %d:%d, *:%d" % (
+                s1, self.arr_p1.value(), s2, self.arr_p2.value(), self.arr_p3.value()))
+            self._recompute_all_pv()
 
         def _tab_outils(self):
             w = QWidget(); g = QGridLayout(w)
@@ -1751,13 +1833,14 @@ def _window_class():
                 match_it = self.preview_table.item(r, self.COL_MATCH)
                 pa  = tof(pa_it.text() if pa_it else "0", 0.0)
                 qte = tof(qte_it.text() if qte_it else "0", 0.0)
-                # Lire match_prix_achat si stocke dans la cellule Match (format "REF | PA=XXX")
+                # Prix d'achat actuel de l'article retrouve (donnee cachee de la cellule)
                 match_pa = None
-                if match_it and match_it.text():
-                    m = re.search(r"PA=([\d.]+)", match_it.text())
-                    if m:
-                        try: match_pa = float(m.group(1))
-                        except ValueError: pass
+                if match_it is not None:
+                    try:
+                        v = match_it.data(Qt.ItemDataRole.UserRole)
+                        match_pa = float(v) if v else None
+                    except (TypeError, ValueError):
+                        match_pa = None
                 bad_ocr = (qte <= 0 or pa <= 0)
                 bad_prix = False
                 if match_pa and pa > 0 and seuil_pct > 0:
@@ -2520,15 +2603,23 @@ def _window_class():
                     if stat_it:
                         stat_it.setText(label)
 
-                    # Colonne « Article existant » (ref + designation + prix actuel).
-                    # Le « PA=… » sert aussi a l'alerte d'ecart de prix.
+                    # Colonne « Article dans votre logiciel » : NOM de l'article
+                    # retrouve + son prix d'achat actuel (le prix est aussi garde
+                    # en donnee cachee pour l'alerte d'ecart de prix).
                     match_it = self.preview_table.item(r, self.COL_MATCH)
                     if match_it:
+                        match_it.setData(Qt.ItemDataRole.UserRole, match_pa)
                         if match_ref:
-                            pa_str = ("PA=%.2f" % match_pa) if match_pa else ""
-                            match_it.setText("%s %s %s" % (match_ref, match_desig[:30], pa_str))
+                            txt = match_desig or match_ref
+                            tip = "%s\nRéférence : %s" % (txt, match_ref)
+                            if match_pa:
+                                txt += "  ·  %s DA" % fmt_money(match_pa)
+                                tip += "\nPrix d'achat actuel : %s DA" % fmt_money(match_pa)
+                            match_it.setText(txt)
+                            match_it.setToolTip(tip)
                         else:
                             match_it.setText("")
+                            match_it.setToolTip("")
 
             # Alerte (orange) : quantite/prix a 0 ou prix tres different de l'habitude.
             self._flag_ocr_anomalies()
