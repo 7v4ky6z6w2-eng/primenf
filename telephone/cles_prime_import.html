@@ -80,11 +80,16 @@ code { font-family: var(--font-code); font-size: .88em; background: var(--bg); p
     <h2 id="setupTitle">Configurer ce téléphone (une seule fois)</h2>
     <ol class="steps">
       <li>Sur votre PC, dans le dossier du logiciel, lancez <code>py gestion_licences.py telephone</code>. Un QR code s'affiche.</li>
-      <li>Ici, touchez <b>Photographier le QR code</b> et prenez l'écran du PC en photo.</li>
+      <li>Ici, touchez <b>Photographier le QR code</b> et prenez l'écran du PC en photo, ou <b>Choisir une photo</b> si vous l'avez déjà photographié.</li>
     </ol>
-    <label class="btn" for="qrfile">📷 Photographier le QR code
-      <input id="qrfile" type="file" accept="image/*" capture="environment" hidden>
-    </label>
+    <div class="row">
+      <label class="btn" for="qrfile">📷 Photographier le QR code
+        <input id="qrfile" type="file" accept="image/*" capture="environment" hidden>
+      </label>
+      <label class="btn" for="qrpick">🖼️ Choisir une photo
+        <input id="qrpick" type="file" accept="image/*" hidden>
+      </label>
+    </div>
     <!-- Vrai formulaire « identifiant + mot de passe » : le gestionnaire de mots de
          passe du telephone propose de l'enregistrer, puis le remplit tout seul. -->
     <form id="secretForm" action="#" method="post" autocomplete="on" style="display:grid;gap:14px">
@@ -341,7 +346,9 @@ var PI = (function () {
   }
 
   /* Lecture du QR code a partir d'une photo (plusieurs tailles pour plus de chances). */
-  $("qrfile").addEventListener("change", function () {
+  $("qrfile").addEventListener("change", onQrFile);
+  $("qrpick").addEventListener("change", onQrFile);
+  function onQrFile() {
     var f = this.files && this.files[0]; if (!f) return;
     $("setupMsg").textContent = "Lecture du QR code…"; $("setupMsg").className = "msg";
     var img = new Image(), url = URL.createObjectURL(f);
@@ -363,7 +370,7 @@ var PI = (function () {
     img.onerror = function () { $("setupMsg").textContent = "Photo illisible."; $("setupMsg").className = "msg err"; };
     img.src = url;
     this.value = "";
-  });
+  }
 
   /* Saisie du code PC : majuscules et tirets automatiques. */
   $("code").addEventListener("input", function () {
