@@ -1,0 +1,389 @@
+<title>Clés Prime Import</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap">
+<style>
+/* Mise en page : une colonne etroite, pensee pour le telephone, cartes par etape. */
+:root {
+  --bg: #eef2f7; --surface: #ffffff; --line: #d9e0ea; --fg: #0f172a; --muted: #5a6577;
+  --accent: #1d4ed8; --accent-ink: #ffffff; --accent-soft: #e5edff;
+  --ok: #157a3c; --ok-soft: #e3f6ea; --danger: #b42318; --danger-soft: #fdecea;
+  --font-ui: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-code: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --bg: #0c111c; --surface: #151c2b; --line: #26314a; --fg: #e7ecf6; --muted: #9aa6bb;
+  --accent: #7ea2ff; --accent-ink: #0c111c; --accent-soft: #1c2847;
+  --ok: #5fd38a; --ok-soft: #13301f; --danger: #ff8a80; --danger-soft: #3a1714; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --bg: #0c111c; --surface: #151c2b; --line: #26314a; --fg: #e7ecf6; --muted: #9aa6bb;
+  --accent: #7ea2ff; --accent-ink: #0c111c; --accent-soft: #1c2847;
+  --ok: #5fd38a; --ok-soft: #13301f; --danger: #ff8a80; --danger-soft: #3a1714; color-scheme: dark }
+
+body { background: var(--bg); color: var(--fg); font: 16px/1.5 var(--font-ui);
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+.wrap { max-width: 540px; margin: 0 auto; padding-block: 20px 40px; display: grid; gap: 16px; }
+header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+h1 { font-size: 1.45rem; margin: 0; letter-spacing: -0.01em; text-wrap: balance; }
+h2 { font-size: 1.1rem; margin: 0; }
+.chip { font-size: .8rem; font-weight: 600; padding: 4px 10px; border-radius: 999px;
+  background: var(--accent-soft); color: var(--accent); white-space: nowrap; }
+.chip.ok { background: var(--ok-soft); color: var(--ok); }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
+  padding: 18px; display: grid; gap: 14px; min-width: 0; }
+.muted { color: var(--muted); font-size: .92rem; margin: 0; }
+label { font-weight: 600; font-size: .92rem; display: grid; gap: 6px; }
+input[type=text], input[type=number], textarea {
+  font: inherit; color: var(--fg); background: var(--surface); width: 100%; box-sizing: border-box;
+  border: 1px solid var(--line); border-radius: 10px; padding: 12px; min-height: 48px; }
+input:focus-visible, textarea:focus-visible, button:focus-visible, a:focus-visible {
+  outline: 3px solid var(--accent); outline-offset: 2px; }
+#code { font-family: var(--font-code); font-size: 1.25rem; letter-spacing: .06em; text-transform: uppercase; }
+.seg { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.seg button { padding: 10px 4px; font-size: .92rem; }
+.seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+button, .btn { font: inherit; font-weight: 600; border-radius: 10px; border: 1px solid var(--line);
+  background: var(--surface); color: var(--fg); padding: 12px 16px; min-height: 48px; cursor: pointer;
+  text-align: center; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
+button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); width: 100%; font-size: 1.05rem; }
+button.danger { color: var(--danger); }
+.row { display: flex; gap: 8px; flex-wrap: wrap; }
+.row > * { flex: 1 1 140px; }
+.keybox { font-family: var(--font-code); font-size: .95rem; line-height: 1.6; word-break: break-all;
+  background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 12px; user-select: all; }
+.msg { margin: 0; font-weight: 600; font-size: .95rem; }
+.msg.err { color: var(--danger); } .msg.good { color: var(--ok); }
+.steps { margin: 0; padding-left: 1.2em; display: grid; gap: 6px; }
+code { font-family: var(--font-code); font-size: .88em; background: var(--bg); padding: 1px 5px; border-radius: 5px; }
+.hist { display: grid; gap: 10px; }
+.hitem { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: grid; gap: 4px; min-width: 0; }
+.hitem .top { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.hitem .who { font-weight: 600; }
+.hitem .meta { color: var(--muted); font-size: .85rem; font-variant-numeric: tabular-nums; }
+.hitem .code { font-family: var(--font-code); font-size: .85rem; color: var(--muted); }
+.hitem button { min-height: 40px; padding: 6px 12px; font-size: .88rem; justify-self: start; }
+.confirm { border: 1px solid var(--danger); background: var(--danger-soft); border-radius: 10px; padding: 12px; display: grid; gap: 10px; }
+.foot { color: var(--muted); font-size: .82rem; text-align: center; }
+@media (prefers-reduced-motion: no-preference) { button { transition: background .15s, border-color .15s; } }
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>Clés Prime Import</h1>
+    <span id="status" class="chip">Pas encore configuré</span>
+  </header>
+
+  <!-- 1. Configuration du telephone (une seule fois) -->
+  <section id="setup" class="card" aria-labelledby="setupTitle">
+    <h2 id="setupTitle">Configurer ce téléphone (une seule fois)</h2>
+    <ol class="steps">
+      <li>Sur votre PC, dans le dossier du logiciel, lancez <code>py gestion_licences.py telephone</code>. Un QR code s'affiche.</li>
+      <li>Ici, touchez <b>Photographier le QR code</b> et prenez l'écran du PC en photo.</li>
+    </ol>
+    <label class="btn" for="qrfile">📷 Photographier le QR code
+      <input id="qrfile" type="file" accept="image/*" capture="environment" hidden>
+    </label>
+    <label for="secret">… ou collez le code secret affiché sous le QR code
+      <textarea id="secret" rows="2" placeholder="PRIMEIMPORT-SECRET:…" autocomplete="off" spellcheck="false"></textarea>
+    </label>
+    <label style="display:flex;align-items:center;gap:10px;font-weight:500">
+      <input id="remember" type="checkbox" checked style="width:22px;height:22px">
+      Mémoriser sur ce téléphone
+    </label>
+    <button id="saveSecret" class="primary" type="button">Enregistrer</button>
+    <p id="setupMsg" class="msg" role="status"></p>
+    <p class="muted">Le code secret reste sur ce téléphone : cette page ne l'envoie nulle part. Il permet de créer des clés, ne le partagez avec personne.</p>
+  </section>
+
+  <!-- 2. Creer une cle -->
+  <section id="make" class="card" aria-labelledby="makeTitle" hidden>
+    <h2 id="makeTitle">Nouvelle clé client</h2>
+    <label for="code">Code PC du client
+      <input id="code" type="text" inputmode="text" autocomplete="off" autocapitalize="characters"
+             spellcheck="false" placeholder="ABCD-EFGH-IJKL-MNOP" maxlength="19">
+    </label>
+    <label for="client">Nom du client
+      <input id="client" type="text" autocomplete="off" placeholder="ex. Papeterie El Amel">
+    </label>
+    <div style="display:grid;gap:6px">
+      <span style="font-weight:600;font-size:.92rem">Durée</span>
+      <div class="seg" role="group" aria-label="Durée">
+        <button type="button" data-days="0" aria-pressed="true">À vie</button>
+        <button type="button" data-days="30" aria-pressed="false">1 mois</button>
+        <button type="button" data-days="365" aria-pressed="false">1 an</button>
+        <button type="button" data-days="custom" aria-pressed="false">Autre</button>
+      </div>
+      <label id="customWrap" for="customDays" hidden>Nombre de jours
+        <input id="customDays" type="number" min="1" max="20000" value="90" inputmode="numeric">
+      </label>
+    </div>
+    <button id="makeKey" class="primary" type="button">Créer la clé</button>
+    <p id="makeMsg" class="msg" role="status"></p>
+
+    <div id="result" hidden style="display:grid;gap:10px">
+      <p id="resultInfo" class="msg good"></p>
+      <div id="keyOut" class="keybox"></div>
+      <div class="row">
+        <button id="copyKey" type="button">📋 Copier la clé</button>
+        <a id="waLink" class="btn" href="#" target="_blank" rel="noopener">💬 Envoyer par WhatsApp</a>
+      </div>
+      <p class="muted">Le client colle cette clé dans Prime Import, puis touche « Activer ».</p>
+    </div>
+  </section>
+
+  <!-- 3. Historique -->
+  <section id="histCard" class="card" aria-labelledby="histTitle" hidden>
+    <h2 id="histTitle">Clés créées sur ce téléphone</h2>
+    <div id="hist" class="hist"></div>
+  </section>
+
+  <!-- 4. Oublier -->
+  <section id="forgetCard" class="card" hidden>
+    <p class="muted" id="fpLine"></p>
+    <button id="forget" class="danger" type="button">Retirer le code secret de ce téléphone</button>
+    <div id="forgetConfirm" class="confirm" hidden>
+      <p class="msg">Retirer le code secret ? Pour créer d'autres clés, il faudra rescanner le QR code du PC.</p>
+      <div class="row">
+        <button id="forgetNo" type="button">Annuler</button>
+        <button id="forgetYes" class="danger" type="button">Oui, retirer</button>
+      </div>
+    </div>
+  </section>
+
+  <p class="foot">Les clés créées ici sont identiques à celles de <code>gestion_licences.py</code> sur le PC.</p>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/tweetnacl/1.0.3/nacl-fast.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js"></script>
+
+<script id="core">
+/* ---- Logique des cles (identique a licence.py) : sans DOM, testable ---- */
+var PI = (function () {
+  var B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  var PKCS8_ED25519 = "302e020100300506032b657004220420";
+
+  function b32encode(bytes) {
+    var out = "", bits = 0, val = 0;
+    for (var i = 0; i < bytes.length; i++) {
+      val = (val << 8) | bytes[i]; bits += 8;
+      while (bits >= 5) { out += B32[(val >>> (bits - 5)) & 31]; bits -= 5; }
+    }
+    if (bits > 0) out += B32[(val << (5 - bits)) & 31];
+    return out;
+  }
+  function b32decode(str) {
+    var s = str.toUpperCase().replace(/[^A-Z2-7]/g, ""), bits = 0, val = 0, out = [];
+    for (var i = 0; i < s.length; i++) {
+      val = (val << 5) | B32.indexOf(s[i]); bits += 5;
+      if (bits >= 8) { out.push((val >>> (bits - 8)) & 255); bits -= 8; }
+    }
+    return new Uint8Array(out);
+  }
+  function b64decode(s) {
+    s = s.replace(/-/g, "+").replace(/_/g, "/").replace(/\s+/g, "");
+    while (s.length % 4) s += "=";
+    var bin = atob(s), out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  function b64encode(bytes) {
+    var bin = ""; for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }
+  function hex(bytes) { return Array.prototype.map.call(bytes, function (b) { return ("0" + b.toString(16)).slice(-2); }).join(""); }
+  function utf8(s) { return new TextEncoder().encode(s); }
+
+  /* Code secret : « PRIMEIMPORT-SECRET:<base64 de la graine 32 octets> »,
+     ou le contenu PEM du fichier licence_private.pem. Renvoie la graine. */
+  function parseSecret(text) {
+    var t = (text || "").trim();
+    var m = t.match(/PRIMEIMPORT-SECRET:\s*([A-Za-z0-9+\/_=-]+)/);
+    if (m) { var seed = b64decode(m[1]); if (seed.length === 32) return seed; }
+    if (t.indexOf("PRIVATE KEY") >= 0) {
+      var der = b64decode(t.replace(/-----[^-]+-----/g, ""));
+      if (der.length === 48 && hex(der.slice(0, 16)) === PKCS8_ED25519) return der.slice(16);
+    }
+    throw new Error("Code secret non reconnu. Rescannez le QR code du PC.");
+  }
+  function keyPair(seed) { return nacl.sign.keyPair.fromSeed(seed); }
+  /* Empreinte courte de la cle publique, affichee aussi par le PC. */
+  function fingerprint(seed) { return b64encode(keyPair(seed).publicKey).slice(0, 8); }
+
+  function parseCode(code) {
+    var s = (code || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (s.length !== 16 || /[^A-Z2-7]/.test(s)) throw new Error("Le code PC doit contenir 16 caractères (lettres A-Z et chiffres 2 à 7).");
+    return b32decode(s);
+  }
+  function formatCode(code) {
+    var s = (code || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 16);
+    return s.replace(/(.{4})(?=.)/g, "$1-");
+  }
+  /* Jours depuis le 1er janvier 2024 (0 = a vie), comme licence._days. */
+  function expiryDays(days, today) {
+    if (!days) return 0;
+    var t = today || new Date();
+    var d = Date.UTC(t.getFullYear(), t.getMonth(), t.getDate()) + days * 86400000;
+    return Math.round((d - Date.UTC(2024, 0, 1)) / 86400000);
+  }
+  function expiryDate(exp) {
+    if (!exp) return null;
+    var d = new Date(Date.UTC(2024, 0, 1) + exp * 86400000);
+    return ("0" + d.getUTCDate()).slice(-2) + "/" + ("0" + (d.getUTCMonth() + 1)).slice(-2) + "/" + d.getUTCFullYear();
+  }
+  function buildKey(seed, code, name, days, today) {
+    var mid = parseCode(code);
+    var nb = utf8((name || "").trim()).slice(0, 60);
+    var exp = expiryDays(days, today);
+    var msg = new Uint8Array(3 + 10 + 2 + nb.length);
+    msg.set(utf8("PI1"), 0); msg.set(mid, 3); msg[13] = exp >> 8; msg[14] = exp & 255; msg.set(nb, 15);
+    var kp = keyPair(seed);
+    var sig = nacl.sign.detached(msg, kp.secretKey);
+    if (!nacl.sign.detached.verify(msg, sig, kp.publicKey)) throw new Error("Erreur interne de signature.");
+    var payload = new Uint8Array(4 + nb.length + 64);
+    payload[0] = 1; payload[1] = exp >> 8; payload[2] = exp & 255; payload[3] = nb.length;
+    payload.set(nb, 4); payload.set(sig, 4 + nb.length);
+    var s = b32encode(payload);
+    return { key: s.replace(/(.{5})(?=.)/g, "$1-"), exp: exp };
+  }
+  return { parseSecret: parseSecret, fingerprint: fingerprint, buildKey: buildKey,
+           formatCode: formatCode, parseCode: parseCode, expiryDate: expiryDate };
+})();
+</script>
+
+<script>
+/* ---- Interface ---- */
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var SECRET_K = "pi_secret", HIST_K = "pi_history";
+  var seed = null, days = 0;
+
+  function store(k, v) { try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) {} }
+  function load(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+
+  function showConfigured() {
+    var ok = !!seed;
+    $("setup").hidden = ok; $("make").hidden = !ok; $("forgetCard").hidden = !ok;
+    $("status").textContent = ok ? "Prêt · empreinte " + PI.fingerprint(seed) : "Pas encore configuré";
+    $("status").className = ok ? "chip ok" : "chip";
+    $("fpLine").textContent = ok ? "Empreinte de la clé : " + PI.fingerprint(seed) +
+      " (doit être la même que sur le PC)." : "";
+    renderHistory();
+  }
+
+  function useSecret(text) {
+    try {
+      seed = PI.parseSecret(text);
+      if ($("remember").checked) store(SECRET_K, "PRIMEIMPORT-SECRET:" + btoa(String.fromCharCode.apply(null, seed)));
+      $("setupMsg").textContent = ""; $("secret").value = "";
+      showConfigured();
+    } catch (e) {
+      $("setupMsg").textContent = e.message; $("setupMsg").className = "msg err";
+    }
+  }
+
+  $("saveSecret").addEventListener("click", function () { useSecret($("secret").value); });
+
+  /* Lecture du QR code a partir d'une photo (plusieurs tailles pour plus de chances). */
+  $("qrfile").addEventListener("change", function () {
+    var f = this.files && this.files[0]; if (!f) return;
+    $("setupMsg").textContent = "Lecture du QR code…"; $("setupMsg").className = "msg";
+    var img = new Image(), url = URL.createObjectURL(f);
+    img.onload = function () {
+      var found = null, sizes = [1600, 1100, 800, 500];
+      for (var i = 0; i < sizes.length && !found; i++) {
+        var scale = Math.min(1, sizes[i] / Math.max(img.width, img.height));
+        var c = document.createElement("canvas");
+        c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+        var ctx = c.getContext("2d"); ctx.drawImage(img, 0, 0, c.width, c.height);
+        var data = ctx.getImageData(0, 0, c.width, c.height);
+        var r = window.jsQR ? jsQR(data.data, c.width, c.height, { inversionAttempts: "attemptBoth" }) : null;
+        if (r && r.data) found = r.data;
+      }
+      URL.revokeObjectURL(url);
+      if (found) useSecret(found);
+      else { $("setupMsg").textContent = "QR code non lu. Reprenez la photo bien en face, plus près de l'écran, ou collez le code secret."; $("setupMsg").className = "msg err"; }
+    };
+    img.onerror = function () { $("setupMsg").textContent = "Photo illisible."; $("setupMsg").className = "msg err"; };
+    img.src = url;
+    this.value = "";
+  });
+
+  /* Saisie du code PC : majuscules et tirets automatiques. */
+  $("code").addEventListener("input", function () {
+    var pos = this.value.length, f = PI.formatCode(this.value);
+    if (f !== this.value) { this.value = f; }
+  });
+
+  Array.prototype.forEach.call(document.querySelectorAll(".seg button"), function (b) {
+    b.addEventListener("click", function () {
+      Array.prototype.forEach.call(document.querySelectorAll(".seg button"), function (x) { x.setAttribute("aria-pressed", "false"); });
+      b.setAttribute("aria-pressed", "true");
+      $("customWrap").hidden = b.dataset.days !== "custom";
+      days = b.dataset.days === "custom" ? -1 : parseInt(b.dataset.days, 10);
+    });
+  });
+
+  $("makeKey").addEventListener("click", function () {
+    $("makeMsg").textContent = ""; $("result").hidden = true;
+    var d = days === -1 ? parseInt($("customDays").value, 10) : days;
+    if (days === -1 && !(d > 0)) { $("makeMsg").textContent = "Indiquez un nombre de jours."; $("makeMsg").className = "msg err"; return; }
+    try {
+      var name = $("client").value.trim();
+      var r = PI.buildKey(seed, $("code").value, name, d);
+      var fin = r.exp ? "valable jusqu'au " + PI.expiryDate(r.exp) : "à vie";
+      $("resultInfo").textContent = "✅ Clé créée" + (name ? " pour « " + name + " »" : "") + ", " + fin + ".";
+      $("keyOut").textContent = r.key;
+      $("waLink").href = "https://wa.me/?text=" + encodeURIComponent("Votre clé d'activation Prime Import :\n\n" + r.key);
+      $("result").hidden = false;
+      addHistory({ name: name, code: PI.formatCode($("code").value), key: r.key, fin: fin,
+                   when: new Date().toLocaleDateString("fr-FR") });
+    } catch (e) {
+      $("makeMsg").textContent = e.message; $("makeMsg").className = "msg err";
+    }
+  });
+
+  function copy(text, btn) {
+    var done = function () { var t = btn.textContent; btn.textContent = "✔ Copiée"; setTimeout(function () { btn.textContent = t; }, 1800); };
+    try {
+      navigator.clipboard.writeText(text).then(done, function () { selectKey(); });
+    } catch (e) { selectKey(); }
+  }
+  function selectKey() {
+    var r = document.createRange(); r.selectNodeContents($("keyOut"));
+    var s = window.getSelection(); s.removeAllRanges(); s.addRange(r);
+    $("makeMsg").textContent = "Copie automatique impossible : la clé est sélectionnée, utilisez « Copier » du téléphone.";
+    $("makeMsg").className = "msg";
+  }
+  $("copyKey").addEventListener("click", function () { copy($("keyOut").textContent, this); });
+
+  function history() { try { return JSON.parse(load(HIST_K) || "[]"); } catch (e) { return []; } }
+  function addHistory(h) { var l = history(); l.unshift(h); store(HIST_K, JSON.stringify(l.slice(0, 50))); renderHistory(); }
+  function renderHistory() {
+    var l = history(), box = $("hist"); box.textContent = "";
+    $("histCard").hidden = !seed || l.length === 0;
+    l.forEach(function (h) {
+      var el = document.createElement("div"); el.className = "hitem";
+      var top = document.createElement("div"); top.className = "top";
+      var who = document.createElement("span"); who.className = "who"; who.textContent = h.name || "(sans nom)";
+      var meta = document.createElement("span"); meta.className = "meta"; meta.textContent = h.when + " · " + h.fin;
+      top.appendChild(who); top.appendChild(meta);
+      var code = document.createElement("span"); code.className = "code"; code.textContent = "Code PC " + h.code;
+      var b = document.createElement("button"); b.type = "button"; b.textContent = "📋 Copier cette clé";
+      b.addEventListener("click", function () { copy(h.key, b); });
+      el.appendChild(top); el.appendChild(code); el.appendChild(b); box.appendChild(el);
+    });
+  }
+
+  $("forget").addEventListener("click", function () { $("forgetConfirm").hidden = false; });
+  $("forgetNo").addEventListener("click", function () { $("forgetConfirm").hidden = true; });
+  $("forgetYes").addEventListener("click", function () {
+    seed = null; store(SECRET_K, null); $("forgetConfirm").hidden = true; showConfigured();
+  });
+
+  var saved = load(SECRET_K);
+  if (saved) { try { seed = PI.parseSecret(saved); } catch (e) { seed = null; } }
+  if (!window.nacl) { $("setupMsg").textContent = "Chargement impossible : vérifiez la connexion internet puis rouvrez la page."; $("setupMsg").className = "msg err"; }
+  showConfigured();
+})();
+</script>

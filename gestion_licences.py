@@ -17,6 +17,11 @@ Utilisation
        py gestion_licences.py              (fenetre simple)
    ou  py gestion_licences.py cle --code ABCD-EFGH-IJKL-MNOP --nom "Papeterie X"
        py gestion_licences.py cle --code ... --nom ... --jours 365
+
+3) Creer les cles depuis votre TELEPHONE (une seule fois) :
+       py gestion_licences.py telephone
+   -> affiche un QR code a photographier depuis la page « Cles Prime Import »
+      ouverte sur le telephone (lien TELEPHONE_URL ci-dessous).
 """
 
 import argparse
@@ -32,6 +37,11 @@ import licence  # noqa: E402
 PRIVATE_DIR = os.path.join(HERE, "PRIVE")
 PRIVATE_FILE = os.path.join(PRIVATE_DIR, "licence_private.pem")
 PUBLIC_FILE = os.path.join(HERE, licence.PUBLIC_KEY_FILE)
+
+# Page « Cles Prime Import » (privee, sur votre compte claude.ai) a ouvrir sur
+# le telephone. Source : telephone/cles_prime_import.html
+TELEPHONE_URL = "https://claude.ai/artifact/BjovxATTx4NydSJTxXV4ps"
+PHONE_PREFIX = "PRIMEIMPORT-SECRET:"
 
 
 def _crypto():
@@ -88,6 +98,64 @@ def cmd_cle(args):
     print(key)
 
 
+def phone_secret():
+    """(texte secret pour le telephone, empreinte de la cle publique)."""
+    serialization, _ = _crypto()
+    k = load_private()
+    seed = k.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
+                           serialization.NoEncryption())
+    pub = k.public_key().public_bytes(serialization.Encoding.Raw,
+                                      serialization.PublicFormat.Raw)
+    return (PHONE_PREFIX + base64.b64encode(seed).decode("ascii"),
+            base64.b64encode(pub).decode("ascii")[:8])
+
+
+def show_phone_dialog(parent=None):
+    """Fenetre avec le QR code a photographier depuis la page telephone."""
+    import io
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QFont, QPixmap
+    from PySide6.QtWidgets import QDialog, QLabel, QPlainTextEdit, QPushButton, QVBoxLayout
+    secret, fp = phone_secret()
+    d = QDialog(parent); d.setWindowTitle("Configurer mon téléphone")
+    v = QVBoxLayout(d); v.setSpacing(10)
+    v.addWidget(QLabel("<b>1.</b> Sur votre téléphone, ouvrez la page « Clés Prime Import » :"))
+    link = QLabel(TELEPHONE_URL)
+    link.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+    v.addWidget(link)
+    v.addWidget(QLabel("<b>2.</b> Touchez « Photographier le QR code » et prenez ce QR code en photo :"))
+    qr = QLabel(); qr.setAlignment(Qt.AlignmentFlag.AlignCenter)
+    try:
+        import qrcode
+        img = qrcode.make(secret, box_size=10, border=3)
+        buf = io.BytesIO(); img.save(buf, format="PNG")
+        pm = QPixmap(); pm.loadFromData(buf.getvalue()); qr.setPixmap(pm)
+    except ImportError:
+        qr.setText("(Pour afficher le QR code :  py -m pip install qrcode[pil] )")
+    v.addWidget(qr)
+    v.addWidget(QLabel("… ou collez ce code secret dans la page :"))
+    t = QPlainTextEdit(secret, readOnly=True); t.setFont(QFont("Consolas", 11))
+    t.setFixedHeight(60); v.addWidget(t)
+    v.addWidget(QLabel("Empreinte attendue sur le téléphone : <b>%s</b>" % fp))
+    warn = QLabel("⚠ Ce code permet de créer des clés : ne l'envoyez à personne, "
+                  "ne le partagez pas par message. Fermez cette fenêtre après la photo.")
+    warn.setWordWrap(True); warn.setStyleSheet("color:#92400e;")
+    v.addWidget(warn)
+    b = QPushButton("Fermer"); b.clicked.connect(d.accept); v.addWidget(b)
+    return d.exec()
+
+
+def cmd_telephone():
+    from PySide6.QtGui import QFont
+    from PySide6.QtWidgets import QApplication
+    secret, fp = phone_secret()
+    print("Page a ouvrir sur le telephone :", TELEPHONE_URL)
+    print("Empreinte attendue :", fp)
+    app = QApplication(sys.argv)
+    app.setFont(QFont("Segoe UI", 11))
+    show_phone_dialog()
+
+
 def cmd_gui():
     from PySide6.QtWidgets import (QApplication, QWidget, QFormLayout, QLineEdit,
                                    QSpinBox, QPushButton, QPlainTextEdit, QLabel,
@@ -116,6 +184,9 @@ def cmd_gui():
     out = QPlainTextEdit(readOnly=True); out.setFont(QFont("Consolas", 11))
     lay.addWidget(out, 1)
     copy = QPushButton("Copier la clé"); lay.addWidget(copy)
+    phone = QPushButton("📱  Configurer mon téléphone (QR code)")
+    phone.clicked.connect(lambda: show_phone_dialog(w))
+    lay.addWidget(phone)
 
     def go():
         try:
@@ -138,11 +209,14 @@ def main():
     c.add_argument("--code", required=True, help="Code PC du client")
     c.add_argument("--nom", default="", help="Nom du client")
     c.add_argument("--jours", type=int, default=0, help="Duree en jours (0 = a vie)")
+    sub.add_parser("telephone", help="Afficher le QR code pour creer les cles depuis le telephone")
     args = ap.parse_args()
     if args.cmd == "init":
         cmd_init()
     elif args.cmd == "cle":
         cmd_cle(args)
+    elif args.cmd == "telephone":
+        cmd_telephone()
     else:
         sys.exit(cmd_gui())
 

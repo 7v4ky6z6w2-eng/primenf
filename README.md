@@ -478,6 +478,31 @@ essai / abonnement). *Créer la clé* → *Copier la clé* → l'envoyer au clie
 En ligne de commande :
 `py gestion_licences.py cle --code PSVH-YFYW-6F53-EOTT --nom "Papeterie X" --jours 365`.
 
+#### Créer les clés depuis votre téléphone
+
+La page privée **« Clés Prime Import »** (sur votre compte claude.ai :
+https://claude.ai/artifact/BjovxATTx4NydSJTxXV4ps, source dans
+`telephone/cles_prime_import.html`) crée exactement les mêmes clés que le PC.
+
+Une seule fois :
+1. Sur le PC : `py -m pip install qrcode[pil]` puis
+   `py gestion_licences.py telephone` (ou le bouton *📱 Configurer mon
+   téléphone* de la fenêtre des clés). Un QR code s'affiche.
+2. Sur le téléphone, ouvrez la page dans le **navigateur** (Chrome / Safari,
+   connecté à claude.ai), touchez *Photographier le QR code* et photographiez
+   l'écran. Vérifiez que l'**empreinte** affichée est la même que sur le PC.
+   Ajoutez la page à l'écran d'accueil.
+
+Ensuite, pour chaque client : collez son Code PC, son nom, la durée →
+*Créer la clé* → *Copier* ou *Envoyer par WhatsApp*. Les clés créées sont
+listées sur le téléphone.
+
+Le code secret reste dans la mémoire du navigateur du téléphone (la page ne
+l'envoie nulle part). Si le navigateur l'efface, rescannez le QR code. Si vous
+perdez le téléphone : rien ne permet de lire le code sans déverrouiller le
+téléphone, mais par prudence évitez de stocker la page sur un appareil
+partagé.
+
 Bon à savoir :
 - Le Code PC dépend de l'installation de Windows : après une **réinstallation
   de Windows**, le client a un nouveau code → nouvelle clé.
