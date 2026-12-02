@@ -36,7 +36,52 @@ import traceback
 import licence
 
 APP_NAME = "Prime Import"
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
+
+# Dossiers ou NetFact2 range ses bases (le premier qui existe est utilise).
+DATA_DIRS = [r"C:\Oransof\NetFact2\Data", r"C:\Oransoft\NetFact2\Data",
+             r"D:\Oransof\NetFact2\Data", r"D:\Oransoft\NetFact2\Data"]
+DEFAULT_DATA_DIR = DATA_DIRS[0]
+
+
+def data_dir():
+    """Dossier des bases NetFact2 sur ce PC (ou le dossier par defaut)."""
+    for d in DATA_DIRS:
+        if os.path.isdir(d):
+            return d
+    return DEFAULT_DATA_DIR
+
+
+def find_databases():
+    """Bases .FDB du dossier NetFact2, la plus recemment modifiee d'abord."""
+    d = data_dir()
+    try:
+        found = [os.path.join(d, n) for n in os.listdir(d)
+                 if n.lower().endswith((".fdb", ".gdb"))]
+    except OSError:
+        return []
+    return sorted(found, key=lambda p: os.path.getmtime(p), reverse=True)
+
+
+def fbclient_candidates():
+    """fbclient.dll installes pres de NetFact2 ou de Firebird : essayes un par
+    un si la connexion echoue faute de librairie cliente."""
+    roots = [os.path.dirname(d) for d in DATA_DIRS] + DATA_DIRS + [
+        r"C:\Program Files\Firebird\Firebird_2_5\bin",
+        r"C:\Program Files (x86)\Firebird\Firebird_2_5\bin",
+        r"C:\Program Files\Firebird\Firebird_2_5",
+        r"C:\Program Files (x86)\Firebird\Firebird_2_5"]
+    out = []
+    for r in roots:
+        p = os.path.join(r, "fbclient.dll")
+        if os.path.isfile(p) and p not in out:
+            out.append(p)
+    return out
+
+
+def db_label(path):
+    """« DIFA2 » pour C:\\...\\DIFA2.FDB (nom affiche a l'utilisateur)."""
+    return os.path.splitext(os.path.basename(path.rstrip("\\/")))[0] or path
 SCRIPT_NAME = "import_bon_reception.py"
 CLEAN_SCRIPT_NAME = "nettoyer_articles.py"
 REPAIR_SCRIPT_NAME = "reparer_encodage.py"
@@ -92,12 +137,16 @@ QPushButton#Ghost { background: transparent; border: 1px solid transparent; colo
                     font-weight: 600; }
 QPushButton#Ghost:hover { background: #eff6ff; border-color: #bfdbfe; }
 
-QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit {
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDateEdit, QPlainTextEdit {
     background: #ffffff; border: 1px solid #cbd5e1; border-radius: 8px;
     padding: 6px 10px; min-height: 26px; font-size: 12pt;
     selection-background-color: #bfdbfe; selection-color: #0f172a; }
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus,
-QPlainTextEdit:focus { border: 2px solid #2563eb; }
+QDateEdit:focus, QPlainTextEdit:focus { border: 2px solid #2563eb; }
+QDateEdit::drop-down { border: none; width: 30px; }
+QDateEdit::down-arrow { image: url(@ASSETS@/chevron-down.png); width: 16px; height: 16px; }
+QCalendarWidget QToolButton { font-size: 12pt; color: #0f172a; }
+QCalendarWidget QAbstractItemView { font-size: 12pt; selection-background-color: #2563eb; }
 QComboBox QAbstractItemView { font-size: 12pt; selection-background-color: #dbeafe;
                               selection-color: #0f172a; }
 QComboBox::drop-down { border: none; width: 34px; }
@@ -508,8 +557,9 @@ def _window_class():
         QTableWidget, QTableWidgetItem, QFormLayout, QGridLayout,
         QVBoxLayout, QHBoxLayout, QMessageBox, QTabWidget,
         QHeaderView, QAbstractItemView, QProgressBar, QMenu, QFrame, QDialog,
-        QScrollArea, QCompleter,
+        QScrollArea, QCompleter, QDateEdit, QListWidget, QListWidgetItem,
     )
+    from PySide6.QtCore import QDate
 
     FamilleDelegate = _make_famille_delegate_class()
     ActivationDialog = _activation_dialog_class()
@@ -636,6 +686,7 @@ def _window_class():
 
             # Cache des familles chargees depuis la base
             self._familles_list = []
+            self._fournisseurs = []      # [{code, raison}] charges depuis la base
 
             self._create_fields()
             self._build_ui()
@@ -669,6 +720,9 @@ def _window_class():
             comp = self.f_code_tiers.completer()
             comp.setFilterMode(Qt.MatchFlag.MatchContains)
             comp.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+            # Nom long : toujours afficher le DEBUT (le nom), pas la fin.
+            self.f_code_tiers.currentIndexChanged.connect(
+                lambda *_: self.f_code_tiers.lineEdit().setCursorPosition(0))
             self.f_raison = QLineEdit()
             self.f_raison.setPlaceholderText("Nom du fournisseur (si creation)")
             self.f_code_depot = QComboBox(); self.f_code_depot.setEditable(True)
@@ -684,7 +738,13 @@ def _window_class():
             self.f_fbclient.setPlaceholderText("Chemin de fbclient.dll (optionnel)")
 
             self.f_code_type_piece = QLineEdit("PC_AC_B")
-            self.f_date = QLineEdit(); self.f_date.setPlaceholderText("AAAA-MM-JJ — vide = aujourd'hui")
+            # Date du bon : calendrier sur l'ecran principal (lue dans le PDF si possible)
+            self.f_bon_date = QDateEdit(QDate.currentDate())
+            self.f_bon_date.setCalendarPopup(True)
+            self.f_bon_date.setDisplayFormat("dd/MM/yyyy")
+            # Liste des bases NetFact2 trouvees (Reglages > Base de donnees)
+            self.db_choice = QComboBox()
+            self.db_choice.activated.connect(self._on_db_chosen)
             self.f_refdoc = QLineEdit()
             self.f_refdoc.setPlaceholderText("ex. 2463 (facultatif)")
             self.f_create_tiers = QCheckBox("Creer le fournisseur / depot s'ils manquent")
@@ -775,10 +835,13 @@ def _window_class():
             steps.addWidget(c1, 3)
 
             c2, l2 = self._card(2, "Fournisseur")
-            f2 = QFormLayout(); f2.setVerticalSpacing(10); f2.setHorizontalSpacing(10)
+            f2 = QFormLayout(); f2.setVerticalSpacing(8); f2.setHorizontalSpacing(10)
             f2.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
             f2.addRow("Fournisseur :", self.f_code_tiers)
-            f2.addRow("N° du bon :", self.f_refdoc)
+            nd = QHBoxLayout(); nd.setSpacing(10)
+            nd.addWidget(self.f_refdoc, 1)
+            nd.addWidget(QLabel("Date :")); nd.addWidget(self.f_bon_date)
+            f2.addRow("N° du bon :", self._wrap(nd))
             l2.addLayout(f2)
             steps.addWidget(c2, 2)
             bl.addLayout(steps)
@@ -907,17 +970,26 @@ def _window_class():
 
             # 1) Base de donnees
             w = QWidget(); v = QVBoxLayout(w); v.setContentsMargins(18, 16, 18, 16); v.setSpacing(12)
-            intro = QLabel("Indiquez la base de données de votre logiciel de gestion. "
-                           "Si la base est sur un autre ordinateur (serveur), indiquez aussi "
-                           "le nom ou l'adresse du serveur, et le chemin de la base "
-                           "<b>tel qu'il est sur le serveur</b>.")
+            intro = QLabel("En général, il suffit de cliquer sur <b>« Trouver ma base "
+                           "automatiquement »</b>. Le logiciel cherche dans "
+                           "<b style='white-space:nowrap'>%s</b>."
+                           "<br>Base sur un autre ordinateur (serveur) : indiquez le nom "
+                           "ou l'adresse du serveur, et le chemin de la base <b>tel qu'il "
+                           "est sur le serveur</b>." % DEFAULT_DATA_DIR)
             intro.setWordWrap(True); intro.setObjectName("Hint")
             v.addWidget(intro)
+            arow = QHBoxLayout()
+            self.btn_auto_db = QPushButton("🔎  Trouver ma base automatiquement")
+            self.btn_auto_db.setObjectName("Primary")
+            self.btn_auto_db.clicked.connect(lambda: self.auto_setup_database())
+            arow.addWidget(self.btn_auto_db); arow.addStretch(1)
+            v.addLayout(arow)
             f = QFormLayout(); f.setVerticalSpacing(10); f.setHorizontalSpacing(14)
             f.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            f.addRow("Dossier (société)", self.db_choice)
             dbrow = QHBoxLayout(); dbrow.addWidget(self.f_database, 1)
             b = QPushButton("Parcourir…"); b.clicked.connect(self.pick_fdb); dbrow.addWidget(b)
-            f.addRow("Base de données (.FDB)", self._wrap(dbrow))
+            f.addRow("Chemin de la base", self._wrap(dbrow))
             f.addRow("Serveur (vide = ce PC)", self.f_host)
             f.addRow("Port", self.f_port)
             f.addRow("Utilisateur", self.f_user)
@@ -985,7 +1057,6 @@ def _window_class():
             f.setContentsMargins(18, 16, 18, 16); f.setVerticalSpacing(12)
             f.addRow("Dépôt", self.f_code_depot)
             f.addRow("Nom d'un nouveau fournisseur", self.f_raison)
-            f.addRow("Date du bon (vide = aujourd'hui)", self.f_date)
             f.addRow("", self.f_create_tiers)
             f.addRow("Type de pièce", self.f_code_type_piece)
             return w
@@ -1136,12 +1207,19 @@ def _window_class():
 
         def _on_startup(self):
             self._refresh_licence_ui()
+            self._refresh_db_choices()
             if not self._db_configured():
+                # 1re utilisation : on cherche et on branche la base tout seul.
+                if self.auto_setup_database(quiet=True):
+                    self.status.setText("✔ Base « %s » trouvée et connectée. Choisissez "
+                                        "le bon du fournisseur." % db_label(self.f_database.text()))
+                    return
                 QMessageBox.information(
                     self, "Bienvenue dans %s" % APP_NAME,
-                    "Première utilisation : indiquons d'abord où se trouve la base de "
-                    "données de votre logiciel de gestion.\n\n"
-                    "Choisissez le fichier .FDB, puis cliquez sur « Tester la connexion ».")
+                    "Première utilisation : la base de données de NetFact2 n'a pas été "
+                    "trouvée automatiquement dans %s.\n\n"
+                    "Dans la fenêtre suivante, choisissez le fichier de la base avec "
+                    "« Parcourir… », puis cliquez sur « Tester la connexion »." % data_dir())
                 self.open_settings(0)
                 return
             self.status.setText("Connexion à la base…")
@@ -1191,8 +1269,9 @@ def _window_class():
             if not self.tool_mod:
                 return
             dc = getattr(self.tool_mod, "DEFAULT_CONFIG", {})
-            if dc.get("database"):
-                self.f_database.setText(str(dc["database"]).replace("\\\\", "\\"))
+            # Base par defaut : celle trouvee dans le dossier NetFact2.
+            dbs = find_databases()
+            self.f_database.setText(dbs[0] if dbs else data_dir() + "\\")
             self.f_user.setText(dc.get("user", "SYSDBA"))
             self.f_password.setText(dc.get("password", "masterkey"))
             cs = dc.get("charset", "WIN1256")
@@ -1288,16 +1367,162 @@ def _window_class():
             if path:
                 self.excel_edit.setText(path); self.load_preview(path)
 
-        def _read_source(self, path, cfg):
-            """Lit le fichier fournisseur selon son extension (PDF ou Excel)."""
+        def _read_source(self, path, cfg, infos=None):
+            """Lit le fichier fournisseur selon son extension (PDF ou Excel).
+            Pour un PDF, 'infos' recoit le N°, la date et le texte de l'en-tete."""
             if path.lower().endswith(".pdf"):
-                return self.tool_mod.read_pdf(path, cfg)
+                return self.tool_mod.read_pdf(path, cfg, infos)
             return self.tool_mod.read_excel(path, cfg)
 
+        def _apply_doc_infos(self, infos):
+            """Remplit N° du bon, date et fournisseur a partir de l'en-tete du PDF."""
+            notes = []
+            num = infos.get("numero")
+            if num:
+                self.f_refdoc.setText(num); notes.append("n° %s" % num)
+            iso = infos.get("date")
+            d = QDate.fromString(iso, "yyyy-MM-dd") if iso else QDate()
+            if d.isValid():
+                self.f_bon_date.setDate(d); notes.append("du %s" % d.toString("dd/MM/yyyy"))
+            else:
+                self.f_bon_date.setDate(QDate.currentDate())
+            four = self._guess_supplier(infos.get("texte") or "")
+            if four:
+                notes.append("fournisseur %s" % four)
+            return notes
+
+        def _guess_supplier(self, text):
+            """Si le nom d'UN SEUL fournisseur connu apparait sur le bon, on le
+            pre-selectionne (sans jamais ecraser un choix deja fait)."""
+            if not text or not self._fournisseurs or self.f_code_tiers.currentText().strip():
+                return None
+            norm = self.tool_mod.norm
+            # on ignore la ligne « Client : » (c'est VOTRE nom, pas le fournisseur)
+            body = " ".join(l for l in text.splitlines()
+                            if not norm(l).startswith("client"))
+            t = " %s " % re.sub(r"[^0-9a-z]+", " ", norm(body))
+            hits = []
+            for f in self._fournisseurs:
+                nr = re.sub(r"[^0-9a-z]+", " ", norm(f.get("raison") or "")).strip()
+                if len(nr) >= 4 and (" %s " % nr) in t:
+                    hits.append(f)
+            if len(hits) != 1:
+                return None
+            code = hits[0]["code"]
+            for i in range(self.f_code_tiers.count()):
+                if self.f_code_tiers.itemData(i) == code:
+                    self.f_code_tiers.setCurrentIndex(i)
+                    return hits[0].get("raison") or code
+            return None
+
         def pick_fdb(self):
-            path, _f = QFileDialog.getOpenFileName(self, "Choisir la base", "", "Firebird (*.fdb *.FDB);;Tous (*)")
+            path, _f = QFileDialog.getOpenFileName(
+                self, "Choisir la base", data_dir(), "Base NetFact (*.fdb *.FDB *.gdb);;Tous (*)")
+            if path:
+                self.f_database.setText(os.path.normpath(path))
+                self._refresh_db_choices()
+
+        # ---- base NetFact2 : detection et connexion automatiques ------- #
+        def _refresh_db_choices(self):
+            self.db_choice.clear()
+            dbs = find_databases()
+            if not dbs:
+                self.db_choice.addItem("(aucune base trouvée dans %s)" % data_dir(), "")
+                return
+            cur = os.path.normcase(os.path.normpath(self.f_database.text().strip() or "-"))
+            for p in dbs:
+                self.db_choice.addItem(db_label(p), p)
+                if os.path.normcase(os.path.normpath(p)) == cur:
+                    self.db_choice.setCurrentIndex(self.db_choice.count() - 1)
+
+        def _on_db_chosen(self, idx):
+            path = self.db_choice.itemData(idx)
             if path:
                 self.f_database.setText(path)
+                self.f_host.setText(self.f_host.text() or "localhost")
+                self.test_connection()
+
+        def _try_connect(self, cfg):
+            """Essaie de se connecter. Si la librairie cliente Firebird manque,
+            essaie les fbclient.dll installes pres de NetFact2 / Firebird.
+            Renvoie (ok, fb_client_library_utilisee, message_erreur)."""
+            libs = [cfg.get("fb_client_library") or None]
+            if not cfg.get("fb_client_library"):
+                libs += fbclient_candidates()
+            err = ""
+            for lib in libs:
+                c = dict(cfg); c["fb_client_library"] = lib
+                try:
+                    self.tool_mod.connect(c).close()
+                    return True, lib, ""
+                except SystemExit as exc:
+                    err = str(exc.code)
+                except Exception as exc:  # noqa: BLE001
+                    err = str(exc)
+                low = err.lower()
+                if not any(k in low for k in ("fbclient", "client library", "load_api",
+                                              "could not find", ".dll", "cannot load")):
+                    break      # autre probleme qu'une librairie : inutile d'insister
+            return False, None, err
+
+        def _choose_database(self, dbs):
+            """Plusieurs bases NetFact2 : l'utilisateur choisit la sienne."""
+            d = QDialog(self); d.setWindowTitle("Choisissez votre dossier")
+            d.setMinimumWidth(520)
+            v = QVBoxLayout(d); v.setContentsMargins(22, 18, 22, 16); v.setSpacing(10)
+            v.addWidget(QLabel("<b>Plusieurs dossiers NetFact2 ont été trouvés.</b><br>"
+                               "Choisissez celui dans lequel enregistrer les bons :"))
+            lst = QListWidget(); lst.setStyleSheet("QListWidget{font-size:13pt;} "
+                                                   "QListWidget::item{padding:10px;}")
+            import datetime as _dt
+            for p in dbs:
+                when = _dt.datetime.fromtimestamp(os.path.getmtime(p)).strftime("%d/%m/%Y")
+                it = QListWidgetItem("%s      (modifié le %s)" % (db_label(p), when))
+                it.setData(Qt.ItemDataRole.UserRole, p)
+                lst.addItem(it)
+            lst.setCurrentRow(0)            # la plus recemment utilisee
+            lst.itemDoubleClicked.connect(lambda *_: d.accept())
+            v.addWidget(lst, 1)
+            row = QHBoxLayout(); row.addStretch(1)
+            no = QPushButton("Annuler"); no.clicked.connect(d.reject)
+            ok = QPushButton("Choisir"); ok.setObjectName("Save"); ok.clicked.connect(d.accept)
+            row.addWidget(no); row.addWidget(ok); v.addLayout(row)
+            if d.exec() and lst.currentItem():
+                return lst.currentItem().data(Qt.ItemDataRole.UserRole)
+            return None
+
+        def auto_setup_database(self, quiet=False):
+            """Trouve la base NetFact2 du PC, s'y connecte et enregistre le
+            reglage. Renvoie True si la base est prete."""
+            dbs = find_databases()
+            if not dbs:
+                if not quiet:
+                    self._set_conn(False, "Aucune base trouvée dans %s. Choisissez-la "
+                                          "avec « Parcourir… »." % data_dir())
+                return False
+            path = dbs[0] if len(dbs) == 1 else self._choose_database(dbs)
+            if not path:
+                return False
+            self.f_database.setText(path)
+            if not self.f_host.text().strip():
+                self.f_host.setText("localhost")
+            self._set_conn(None, "Connexion à « %s »…" % db_label(path))
+            self.status.setText("Connexion à la base « %s »…" % db_label(path))
+            QApplication.processEvents()
+            ok, lib, err = self._try_connect(self._build_config_dict())
+            if not ok:
+                self._report_conn_error(err)
+                self.status.setText("⚠ Connexion impossible à « %s » — voir Réglages."
+                                    % db_label(path))
+                return False
+            if lib:
+                self.f_fbclient.setText(lib)
+            self._refresh_db_choices()
+            self._set_conn(True, "Connexion réussie à « %s »." % db_label(path))
+            self._save_settings()
+            self.load_lists()
+            self.status.setText("✔ Connecté à la base « %s »." % db_label(path))
+            return True
 
         def pick_fbclient(self):
             path, _f = QFileDialog.getOpenFileName(self, "Choisir fbclient", "", "Librairies (*.dll *.so *.dylib);;Tous (*)")
@@ -1322,7 +1547,8 @@ def _window_class():
             try:
                 base = json.loads(json.dumps(getattr(self.tool_mod, "DEFAULT_CONFIG", {})))
                 base.update(self._build_config_dict())
-                lines = self._read_source(path, base)
+                infos = {}
+                lines = self._read_source(path, base, infos)
             except Exception as exc:  # noqa: BLE001
                 self.drop.set_file(None)
                 self.preview_count.setText("❌  Ce fichier n'a pas pu être lu : %s"
@@ -1336,8 +1562,10 @@ def _window_class():
                 return
             self._fill_table_from_lines(lines, base)
             bad = self._flag_recon(lines)
-            self.drop.set_file(path, "%d article(s) lu(s)%s" % (
-                len(lines), (" — %d ligne(s) à vérifier" % bad) if bad else ""))
+            notes = self._apply_doc_infos(infos)
+            self.drop.set_file(path, "%d article(s) lu(s)%s%s" % (
+                len(lines), (" — %d ligne(s) à vérifier" % bad) if bad else "",
+                (" · Bon " + ", ".join(notes)) if notes else ""))
             msg = ("Double-cliquez sur une case pour la corriger. "
                    "Clic droit sur une ligne jaune si l'article retrouvé n'est pas le bon.")
             charset = str(base.get("charset", "")).upper()
@@ -1620,10 +1848,19 @@ def _window_class():
 
         # ---- config <-> formulaire ------------------------------------- #
         def _code_tiers_text(self):
-            data = self.f_code_tiers.currentData()
-            if data:
+            cb = self.f_code_tiers
+            t = cb.currentText().strip()
+            # La donnee de l'element courant ne vaut que si le texte affiche est
+            # bien le sien (sinon l'utilisateur a tape autre chose par-dessus).
+            data = cb.currentData()
+            if data and cb.itemText(cb.currentIndex()).strip() == t:
                 return str(data)
-            t = self.f_code_tiers.currentText().strip()
+            idx = cb.findText(t)
+            if t and idx >= 0 and cb.itemData(idx):
+                return str(cb.itemData(idx))
+            m = re.search(r"\(([^()]+)\)\s*$", t)        # « Nom  (CODE) »
+            if m:
+                return m.group(1).strip()
             return t.split(" — ")[0].strip()
 
         def _code_depot_text(self):
@@ -1744,17 +1981,17 @@ def _window_class():
             else:
                 self._set_conn(None, "Connexion en cours…")
             QApplication.processEvents()
-            try:
-                con = self.tool_mod.connect(cfg)
-                con.close()
-                self._set_conn(True, "Connexion réussie.")
-                self.conn_result.setToolTip("")
-                self._save_settings()          # base desormais configuree
-                self.load_lists()              # remplit fournisseurs / familles
-            except SystemExit as exc:
-                self._report_conn_error(str(exc.code))
-            except Exception as exc:  # noqa: BLE001
-                self._report_conn_error(str(exc))
+            ok, lib, err = self._try_connect(cfg)
+            if not ok:
+                self._report_conn_error(err)
+                return
+            if lib and not self.f_fbclient.text().strip():
+                self.f_fbclient.setText(lib)
+            self._set_conn(True, "Connexion réussie.")
+            self.conn_result.setToolTip("")
+            self._save_settings()          # base desormais configuree
+            self._refresh_db_choices()
+            self.load_lists()              # remplit fournisseurs / familles
 
         def _report_conn_error(self, raw):
             """Affiche le message lisible ET conserve l'erreur brute Firebird
@@ -1819,8 +2056,11 @@ def _window_class():
                 cur_tiers = self._code_tiers_text()
                 self.f_code_tiers.clear()
                 self.f_code_tiers.addItem("")
+                self._fournisseurs = tiers_data.get("fournisseurs", [])
                 for t in tiers_data.get("fournisseurs", []):
-                    self.f_code_tiers.addItem("%s — %s" % (t["code"], t["raison"][:40]), t["code"])
+                    # Le NOM d'abord (c'est ce que l'on cherche), le code entre parentheses.
+                    self.f_code_tiers.addItem("%s  (%s)" % (t["raison"] or t["code"], t["code"]),
+                                              t["code"])
                 if cur_tiers:
                     # Chercher par code
                     found = False
@@ -1871,10 +2111,6 @@ def _window_class():
                 p.append("Choisissez d'abord le bon du fournisseur (étape 1).")
             if not self.f_database.text().strip():
                 p.append("La base de données n'est pas configurée (bouton « Réglages »).")
-            d = self.f_date.text().strip()
-            if d and not re.match(r"^\d{4}-\d{2}-\d{2}$", d):
-                p.append("Date du bon incorrecte (Réglages > Bon de réception) : "
-                         "format AAAA-MM-JJ, par ex. 2026-07-02.")
             return p
 
         def _write_tmp_config_and_lines(self):
@@ -1927,12 +2163,25 @@ def _window_class():
                 if not self._confirm_no_dup():
                     return
                 n, total = self.preview_table.rowCount(), self._table_total()
-                four = self.f_code_tiers.currentText().strip() or "(aucun)"
+                four = self.f_code_tiers.currentText().strip()
+                if not four and not self._ask(
+                        "Aucun fournisseur",
+                        "Vous n'avez pas choisi de <b>fournisseur</b> (étape 2).<br><br>"
+                        "Enregistrer le bon sans fournisseur ?",
+                        "Continuer sans fournisseur", warn=True):
+                    return
+                extra = ""
+                if four and not self._supplier_known():
+                    extra = ("<br><br>⚠ « <b>%s</b> » n'est pas dans votre liste de "
+                             "fournisseurs : <b>il sera créé</b>." % four)
                 if not self._ask(
                         "Enregistrer le bon ?",
-                        "<b>Fournisseur :</b> %s<br><b>Articles :</b> %d<br>"
-                        "<b>Total :</b> %s DA<br><br>Le stock de ces articles sera "
-                        "augmenté dans votre logiciel." % (four, n, fmt_money(total)),
+                        "<b>Fournisseur :</b> %s<br><b>Bon n° :</b> %s du %s<br>"
+                        "<b>Articles :</b> %d<br><b>Total :</b> %s DA<br><br>"
+                        "Le stock de ces articles sera augmenté dans votre logiciel.%s"
+                        % (four or "(aucun)", self.f_refdoc.text().strip() or "—",
+                           self.f_bon_date.date().toString("dd/MM/yyyy"), n,
+                           fmt_money(total), extra),
                         "✔  Oui, enregistrer"):
                     return
             try:
@@ -1942,9 +2191,7 @@ def _window_class():
 
             cli = ["--run-cli", "--config", self.tmp_config_path,
                    "--lines", self.tmp_lines_path]
-            d = self.f_date.text().strip()
-            if d:
-                cli += ["--date", d]
+            cli += ["--date", self.f_bon_date.date().toString("yyyy-MM-dd")]
             if dry_run:
                 cli.append("--dry-run")
             if getattr(sys, "frozen", False):
@@ -1975,6 +2222,13 @@ def _window_class():
                 if it and it.text().startswith(LBL_WARN):
                     count += 1
             return count
+
+        def _supplier_known(self):
+            """Le fournisseur choisi existe-t-il deja dans la base ?"""
+            if not self._fournisseurs:
+                return True          # liste non chargee : on ne peut pas savoir
+            code = self._code_tiers_text()
+            return any(f.get("code") == code for f in self._fournisseurs)
 
         def _table_total(self):
             tof = getattr(self.tool_mod, "to_float", None) if self.tool_mod else None
@@ -2007,6 +2261,8 @@ def _window_class():
                 self.preview_table.setRowCount(0)
             self._pv_manual.clear(); self._match_rows = {}; self._row_status = {}
             self.excel_edit.clear(); self.f_refdoc.clear()
+            self.f_code_tiers.setCurrentIndex(-1); self.f_code_tiers.clearEditText()
+            self.f_bon_date.setDate(QDate.currentDate())
             self.drop.set_file(None)
             self.preview_count.setStyleSheet("")
             self.preview_count.setText("Choisissez le bon suivant (étape 1).")

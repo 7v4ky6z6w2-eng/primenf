@@ -411,7 +411,7 @@ py -3.11 import_bon_reception_gui.py
 ## Application Windows « Prime Import » (installeur + activation)
 
 L'interface est distribuée comme une vraie application Windows : un
-**installeur** (`PrimeImport-Setup-2.0.0.exe`) qui crée les raccourcis
+**installeur** (`PrimeImport-Setup-2.1.0.exe`) qui crée les raccourcis
 (menu Démarrer + bureau) et un désinstalleur, et une **clé d'activation** par
 ordinateur.
 
@@ -422,11 +422,20 @@ ordinateur.
    **Code PC** (ex. `PSVH-YFYW-6F53-EOTT`) avec un bouton *Copier le code* :
    l'envoyer au vendeur (WhatsApp, SMS…).
 3. Coller la clé reçue (bouton *Coller la clé*) → **Activer**.
-4. Première configuration : choisir la base `.FDB` (ou le serveur) →
-   *Tester la connexion*. C'est fait une seule fois.
+4. **Première configuration : automatique.** Le logiciel cherche la base de
+   NetFact2 dans `C:\Oransof\NetFact2\Data` (variantes `Oransoft` et
+   lecteur `D:` comprises) et s'y connecte tout seul. S'il trouve plusieurs
+   dossiers (sociétés), il affiche une liste pour choisir le bon (le plus
+   récemment utilisé est présélectionné). Si la librairie Firebird manque, il
+   essaie celles installées avec NetFact2 / Firebird. Ce n'est qu'en cas
+   d'échec qu'il ouvre *Réglages → Base de données* (bouton *Trouver ma base
+   automatiquement*, liste *Dossier (société)*, ou *Parcourir…*).
 
 Ensuite, l'écran principal tient en **3 étapes** : (1) glisser ou choisir le
-bon du fournisseur, Excel ou PDF ; (2) choisir le fournisseur ; (3) vérifier
+bon du fournisseur, Excel ou PDF — pour un PDF, le **N° du bon**, la **date**
+et le **fournisseur** (si son nom figure sur le bon) sont remplis tout seuls ;
+(2) vérifier le fournisseur (taper quelques lettres pour le trouver) et la
+date (calendrier) ; (3) vérifier
 les lignes (couleurs : vert = existe déjà, jaune = retrouvé, rose = nouveau,
 orange = à vérifier) puis **✔ Enregistrer le bon**. La recherche des articles
 existants est automatique. Tous les réglages techniques et les outils
@@ -488,7 +497,7 @@ powershell -ExecutionPolicy Bypass -File build_exe.ps1
 
 Résultat :
 - `dist\PrimeImport\PrimeImport.exe` — l'application (dossier complet) ;
-- `installeur\PrimeImport-Setup-2.0.0.exe` — **le fichier à donner aux
+- `installeur\PrimeImport-Setup-2.1.0.exe` — **le fichier à donner aux
   clients**.
 
 Le numéro de version vient de `APP_VERSION` dans

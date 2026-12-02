@@ -60,7 +60,8 @@ DEFAULT_CONFIG = {
     # --- Connexion Firebird --------------------------------------------------
     "host": "localhost",            # "" ou null = acces local direct au fichier
     "port": 3050,
-    "database": "C:\\\\PRIME\\\\PR22.FDB",  # chemin du fichier .FDB
+    # chemin du fichier .FDB (NetFact2 range ses bases dans C:\Oransof\NetFact2\Data)
+    "database": "C:\\Oransof\\NetFact2\\Data\\",
     "user": "SYSDBA",
     "password": "masterkey",
     # Charset de connexion (base en charset NONE = octets bruts). Le logiciel
@@ -466,8 +467,30 @@ def _pdf_amount(s):
         return 0.0
 
 
-def _pdf_extract_rows(path):
-    """Repare puis lit le tableau du PDF ; renvoie des dicts bruts par ligne."""
+_PDF_NUM_BON_RE = re.compile(r"N[°ºo]\s*:\s*([A-Za-z0-9][A-Za-z0-9/\-]*)")
+_PDF_DATE_RE = re.compile(r"Date\s*:\s*(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})")
+
+
+def pdf_header_infos(text):
+    """Extrait du texte de la 1re page le N° du bon et sa date (AAAA-MM-JJ)."""
+    infos = {}
+    m = _PDF_NUM_BON_RE.search(text or "")
+    if m:
+        infos["numero"] = m.group(1)
+    m = _PDF_DATE_RE.search(text or "")
+    if m:
+        d, mo, y = (int(x) for x in m.groups())
+        try:
+            infos["date"] = datetime.date(y, mo, d).isoformat()
+        except ValueError:
+            pass
+    return infos
+
+
+def _pdf_extract_rows(path, infos=None):
+    """Repare puis lit le tableau du PDF ; renvoie des dicts bruts par ligne.
+    Si 'infos' (dict) est fourni, il recoit le texte de la 1re page ('texte'),
+    le N° du bon ('numero') et sa date ('date') lus dans l'en-tete."""
     import tempfile
     import pdfplumber
     fd, tmp = tempfile.mkstemp(suffix=".pdf")
@@ -476,7 +499,11 @@ def _pdf_extract_rows(path):
         _pdf_repair_tounicode(path, tmp)
         rows = []
         with pdfplumber.open(tmp) as pdf:
-            for p in pdf.pages:
+            for i, p in enumerate(pdf.pages):
+                if i == 0 and infos is not None:
+                    texte = p.extract_text() or ""
+                    infos["texte"] = texte
+                    infos.update(pdf_header_infos(texte))
                 for t in p.extract_tables():
                     rows.extend(t)
     finally:
@@ -527,10 +554,12 @@ def _pdf_extract_rows(path):
     return out
 
 
-def read_pdf(path, cfg):
+def read_pdf(path, cfg, infos=None):
     """Lit un bon fournisseur PDF et renvoie des lignes au MEME format que
     read_excel (assainies via le charset), avec en plus 'montant' et 'recon'
-    (reconciliation Qte x Prix = Montant) pour signaler une lecture douteuse."""
+    (reconciliation Qte x Prix = Montant) pour signaler une lecture douteuse.
+    'infos' (dict optionnel) recoit le N° et la date du bon (voir
+    _pdf_extract_rows)."""
     for mod, pipname in (("pikepdf", "pikepdf"), ("pdfplumber", "pdfplumber"),
                          ("fontTools", "fonttools")):
         try:
@@ -539,7 +568,7 @@ def read_pdf(path, cfg):
             raise ValueError(
                 "Lecture PDF : module « %s » manquant (pip install %s)."
                 % (mod, pipname))
-    raw = _pdf_extract_rows(path)
+    raw = _pdf_extract_rows(path, infos)
     codec = codec_for(cfg.get("charset"))
     txt = lambda v: safe_text(v, codec)
     lines = []
