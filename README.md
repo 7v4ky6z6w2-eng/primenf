@@ -411,7 +411,7 @@ py -3.11 import_bon_reception_gui.py
 ## Application Windows « Prime Import » (installeur + activation)
 
 L'interface est distribuée comme une vraie application Windows : un
-**installeur** (`PrimeImport-Setup-2.2.0.exe`) qui crée les raccourcis
+**installeur** (`PrimeImport-Setup-2.2.1.exe`) qui crée les raccourcis
 (menu Démarrer + bureau) et un désinstalleur, et une **clé d'activation** par
 ordinateur.
 
@@ -522,7 +522,7 @@ powershell -ExecutionPolicy Bypass -File build_exe.ps1
 
 Résultat :
 - `dist\PrimeImport\PrimeImport.exe` — l'application (dossier complet) ;
-- `installeur\PrimeImport-Setup-2.2.0.exe` — **le fichier à donner aux
+- `installeur\PrimeImport-Setup-2.2.1.exe` — **le fichier à donner aux
   clients**.
 
 Le numéro de version vient de `APP_VERSION` dans

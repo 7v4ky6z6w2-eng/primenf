@@ -36,7 +36,7 @@ import traceback
 import licence
 
 APP_NAME = "Prime Import"
-APP_VERSION = "2.2.0"
+APP_VERSION = "2.2.1"
 
 # Dossiers ou NetFact2 range ses bases (le premier qui existe est utilise).
 DATA_DIRS = [r"C:\Oransof\NetFact2\Data", r"C:\Oransoft\NetFact2\Data",
@@ -194,6 +194,54 @@ def _app_pixmap(size):
         return None
     return QPixmap(p).scaled(size, size, Qt.AspectRatioMode.KeepAspectRatio,
                              Qt.TransformationMode.SmoothTransformation)
+
+
+def _dpapi(data, encrypt):
+    """Chiffre / dechiffre avec la protection Windows de l'utilisateur (DPAPI)."""
+    import ctypes
+    from ctypes import wintypes
+
+    class BLOB(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+    buf = ctypes.create_string_buffer(data, len(data))
+    inp = BLOB(len(data), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+    out = BLOB()
+    fn = ctypes.windll.crypt32.CryptProtectData if encrypt else ctypes.windll.crypt32.CryptUnprotectData
+    if not fn(ctypes.byref(inp), None, None, None, None, 0x1, ctypes.byref(out)):
+        raise OSError("DPAPI")
+    try:
+        return ctypes.string_at(out.pbData, out.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(ctypes.cast(out.pbData, ctypes.c_void_p))
+
+
+def protect_secret(text):
+    """Mot de passe -> texte a enregistrer (chiffre DPAPI sous Windows)."""
+    import base64
+    if not text:
+        return ""
+    raw = text.encode("utf-8")
+    if sys.platform.startswith("win"):
+        try:
+            return "dpapi:" + base64.b64encode(_dpapi(raw, True)).decode("ascii")
+        except Exception:  # noqa: BLE001
+            pass
+    return "b64:" + base64.b64encode(raw).decode("ascii")
+
+
+def unprotect_secret(stored):
+    """Inverse de protect_secret ; '' si illisible (autre PC / autre compte)."""
+    import base64
+    try:
+        kind, _, data = str(stored or "").partition(":")
+        raw = base64.b64decode(data)
+        if kind == "dpapi":
+            raw = _dpapi(raw, False)
+        elif kind != "b64":
+            return ""
+        return raw.decode("utf-8")
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def fmt_money(v):
@@ -665,6 +713,11 @@ def _window_class():
                       "default_tva", "default_unite", "default_unite_intitule",
                       "colonne_prix", "reserved_id_threshold",
                       "refdoc", "maj_prix_achat_seuil_pct")
+        BOOL_KEYS = ("create_missing_tiers", "match_famille_par_intitule",
+                     "create_missing_familles", "calc_prix_achat_ttc",
+                     "barcode_depuis_ref", "prix_vente_auto",
+                     "match_par_designation", "ref_dans_designation",
+                     "maj_code_barres")
 
         def __init__(self):
             super().__init__()
@@ -1379,15 +1432,14 @@ def _window_class():
                     val = s.value(k)
                     if val is not None and val != "":
                         cfg[k] = val
-                for b in ("create_missing_tiers", "match_famille_par_intitule",
-                          "create_missing_familles", "calc_prix_achat_ttc",
-                          "barcode_depuis_ref", "prix_vente_auto",
-                          "match_par_designation", "ref_dans_designation",
-                      "maj_code_barres"):
+                for b in self.BOOL_KEYS:
                     v = s.value(b)
                     if v is not None:
                         cfg[b] = str(v).lower() in ("true", "1")
                 self._apply_config_dict(cfg)
+                pw = unprotect_secret(s.value("password_enc"))
+                if pw:
+                    self.f_password.setText(pw)
                 mv = s.value("marge_pct")
                 if mv is not None:
                     try: self.f_marge.setValue(float(mv))
@@ -1404,11 +1456,10 @@ def _window_class():
             s = self._settings(); cfg = self._build_config_dict()
             for k in self.FIELD_KEYS:
                 s.setValue(k, cfg.get(k, ""))
-            for b in ("create_missing_tiers", "match_famille_par_intitule",
-                      "create_missing_familles", "calc_prix_achat_ttc",
-                      "barcode_depuis_ref", "prix_vente_auto",
-                      "match_par_designation"):
+            for b in self.BOOL_KEYS:
                 s.setValue(b, bool(cfg.get(b)))
+            # Mot de passe de la base : chiffre (jamais en clair)
+            s.setValue("password_enc", protect_secret(self.f_password.text()))
             s.setValue("marge_pct", float(cfg.get("marge_pct", 50)))
             s.setValue("arrondi_paliers_text", self.f_arrondi.text())
             if self.excel_edit.text().strip():

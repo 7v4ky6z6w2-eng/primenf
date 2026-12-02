@@ -6,7 +6,7 @@
 ; ============================================================
 
 #ifndef MyAppVersion
-  #define MyAppVersion "2.2.0"
+  #define MyAppVersion "2.2.1"
 #endif
 #define MyAppName "Prime Import"
 #define MyAppPublisher "Prime Office"
