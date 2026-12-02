@@ -65,6 +65,7 @@ code { font-family: var(--font-code); font-size: .88em; background: var(--bg); p
 .hitem button { min-height: 40px; padding: 6px 12px; font-size: .88rem; justify-self: start; }
 .confirm { border: 1px solid var(--danger); background: var(--danger-soft); border-radius: 10px; padding: 12px; display: grid; gap: 10px; }
 .foot { color: var(--muted); font-size: .82rem; text-align: center; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; padding: 0; }
 @media (prefers-reduced-motion: no-preference) { button { transition: background .15s, border-color .15s; } }
 </style>
 
@@ -84,15 +85,23 @@ code { font-family: var(--font-code); font-size: .88em; background: var(--bg); p
     <label class="btn" for="qrfile">📷 Photographier le QR code
       <input id="qrfile" type="file" accept="image/*" capture="environment" hidden>
     </label>
-    <label for="secret">… ou collez le code secret affiché sous le QR code
-      <textarea id="secret" rows="2" placeholder="PRIMEIMPORT-SECRET:…" autocomplete="off" spellcheck="false"></textarea>
-    </label>
-    <label style="display:flex;align-items:center;gap:10px;font-weight:500">
-      <input id="remember" type="checkbox" checked style="width:22px;height:22px">
-      Mémoriser sur ce téléphone
-    </label>
-    <button id="saveSecret" class="primary" type="button">Enregistrer</button>
+    <!-- Vrai formulaire « identifiant + mot de passe » : le gestionnaire de mots de
+         passe du telephone propose de l'enregistrer, puis le remplit tout seul. -->
+    <form id="secretForm" action="#" method="post" autocomplete="on" style="display:grid;gap:14px">
+      <input class="sr" type="text" id="user" name="username" autocomplete="username" value="Prime Import" tabindex="-1" aria-hidden="true">
+      <label for="secret">… ou touchez ici : votre téléphone peut remplir le code tout seul
+        <input id="secret" name="password" type="password" autocomplete="current-password"
+               placeholder="PRIMEIMPORT-SECRET:…" spellcheck="false">
+      </label>
+      <label style="display:flex;align-items:center;gap:10px;font-weight:500">
+        <input id="remember" type="checkbox" checked style="width:22px;height:22px">
+        Mémoriser sur ce téléphone
+      </label>
+      <button id="saveSecret" class="primary" type="submit">Enregistrer</button>
+    </form>
     <p id="setupMsg" class="msg" role="status"></p>
+    <p id="storeWarn" class="msg err" hidden>Ce navigateur ne permet pas de mémoriser le code ici. Ouvrez ce lien dans <b>Chrome</b> ou <b>Safari</b> (pas dans l'application Claude), et quittez la navigation privée.</p>
+    <p class="muted">Astuce : quand le téléphone propose <b>« Enregistrer le mot de passe »</b>, acceptez. La prochaine fois, touchez la case ci-dessus et il remplira le code tout seul, sans QR code.</p>
     <p class="muted">Le code secret reste sur ce téléphone : cette page ne l'envoie nulle part. Il permet de créer des clés, ne le partagez avec personne.</p>
   </section>
 
@@ -258,8 +267,46 @@ var PI = (function () {
   var SECRET_K = "pi_secret", HIST_K = "pi_history";
   var seed = null, days = 0;
 
-  function store(k, v) { try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) {} }
+  /* Deux emplacements (localStorage + IndexedDB) : l'un survit souvent quand
+     l'autre est efface par le navigateur. */
+  function store(k, v) {
+    try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) {}
+    idbSet(k, v);
+  }
   function load(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function idbOpen() {
+    return new Promise(function (res, rej) {
+      try {
+        var r = indexedDB.open("prime-import", 1);
+        r.onupgradeneeded = function () { r.result.createObjectStore("kv"); };
+        r.onsuccess = function () { res(r.result); };
+        r.onerror = function () { rej(r.error); };
+      } catch (e) { rej(e); }
+    });
+  }
+  function idbSet(k, v) {
+    idbOpen().then(function (db) {
+      try {
+        var st = db.transaction("kv", "readwrite").objectStore("kv");
+        if (v === null) st.delete(k); else st.put(v, k);
+      } catch (e) {}
+    }, function () {});
+  }
+  function idbGet(k) {
+    return idbOpen().then(function (db) {
+      return new Promise(function (res) {
+        try {
+          var g = db.transaction("kv").objectStore("kv").get(k);
+          g.onsuccess = function () { res(g.result || null); };
+          g.onerror = function () { res(null); };
+        } catch (e) { res(null); }
+      });
+    }, function () { return null; });
+  }
+  function storageWorks() {
+    try { localStorage.setItem("pi_test", "1"); var ok = localStorage.getItem("pi_test") === "1";
+          localStorage.removeItem("pi_test"); return ok; } catch (e) { return false; }
+  }
 
   function showConfigured() {
     var ok = !!seed;
@@ -282,7 +329,16 @@ var PI = (function () {
     }
   }
 
-  $("saveSecret").addEventListener("click", function () { useSecret($("secret").value); });
+  /* Envoi du formulaire : c'est ce qui declenche « Enregistrer le mot de passe ? ». */
+  $("secretForm").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    useSecret($("secret").value);
+  });
+  function submitSecret(text) {
+    $("secret").value = text;
+    var f = $("secretForm");
+    if (f.requestSubmit) f.requestSubmit(); else useSecret(text);
+  }
 
   /* Lecture du QR code a partir d'une photo (plusieurs tailles pour plus de chances). */
   $("qrfile").addEventListener("change", function () {
@@ -301,7 +357,7 @@ var PI = (function () {
         if (r && r.data) found = r.data;
       }
       URL.revokeObjectURL(url);
-      if (found) useSecret(found);
+      if (found) submitSecret(found);
       else { $("setupMsg").textContent = "QR code non lu. Reprenez la photo bien en face, plus près de l'écran, ou collez le code secret."; $("setupMsg").className = "msg err"; }
     };
     img.onerror = function () { $("setupMsg").textContent = "Photo illisible."; $("setupMsg").className = "msg err"; };
@@ -381,9 +437,17 @@ var PI = (function () {
     seed = null; store(SECRET_K, null); $("forgetConfirm").hidden = true; showConfigured();
   });
 
-  var saved = load(SECRET_K);
-  if (saved) { try { seed = PI.parseSecret(saved); } catch (e) { seed = null; } }
+  function useSaved(saved) {
+    if (!saved || seed) return;
+    try { seed = PI.parseSecret(saved); } catch (e) { seed = null; return; }
+    store(SECRET_K, saved);           // recopie dans les deux emplacements
+    showConfigured();
+  }
   if (!window.nacl) { $("setupMsg").textContent = "Chargement impossible : vérifiez la connexion internet puis rouvrez la page."; $("setupMsg").className = "msg err"; }
+  if (!storageWorks()) $("storeWarn").hidden = false;
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}
+  useSaved(load(SECRET_K));
   showConfigured();
+  if (!seed) idbGet(SECRET_K).then(useSaved);
 })();
 </script>
