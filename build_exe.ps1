@@ -13,7 +13,11 @@
 #      .\build_exe.ps1 -Py "py -3.11-32"
 # ============================================================
 
-param([string]$Py = "")
+#  Sans installation : le build cree aussi installeur\PrimeImport-portable-X.Y.Z.zip
+#  (dossier complet a decompresser). Pour UN SEUL .exe :  .\build_exe.ps1 -OneFile
+# ============================================================
+
+param([string]$Py = "", [switch]$OneFile)
 Set-Location -Path $PSScriptRoot
 
 if (-not (Test-Path "licence_public.txt")) {
@@ -87,9 +91,11 @@ VSVersionInfo(
 "@ | Set-Content -Encoding UTF8 build\version_info.txt
 
 Write-Host "`n== Construction de l'application (version $ver) ==" -ForegroundColor Cyan
-# --onedir : demarrage rapide (pas de decompression a chaque lancement).
+# --onedir (defaut) : demarrage rapide (pas de decompression a chaque lancement).
+# --onefile (-OneFile) : un seul PrimeImport.exe, plus lent a chaque action.
 # --collect-all : modules importes dynamiquement, a forcer.
-& $pyExe @pyArgs -m PyInstaller --noconfirm --clean --onedir --windowed `
+$mode = if ($OneFile) { "--onefile" } else { "--onedir" }
+& $pyExe @pyArgs -m PyInstaller --noconfirm --clean $mode --windowed `
     --name PrimeImport `
     --icon assets\app.ico `
     --version-file build\version_info.txt `
@@ -108,7 +114,21 @@ Write-Host "`n== Construction de l'application (version $ver) ==" -ForegroundCol
     --add-data "assets;assets" `
     import_bon_reception_gui.py
 if ($LASTEXITCODE -ne 0) { Write-Host "Echec de la construction." -ForegroundColor Red; exit 1 }
+New-Item -ItemType Directory -Force -Path installeur | Out-Null
+
+if ($OneFile) {
+    Copy-Item dist\PrimeImport.exe "installeur\PrimeImport-$ver.exe" -Force
+    Write-Host "`nTermine ! Fichier unique a distribuer : installeur\PrimeImport-$ver.exe" -ForegroundColor Green
+    Write-Host "  (Un seul fichier, mais chaque lancement / recherche / enregistrement prend quelques secondes de plus.)"
+    exit 0
+}
 Write-Host "Application construite : dist\PrimeImport\PrimeImport.exe" -ForegroundColor Green
+
+# --- Version portable (sans installation) : le dossier complet en ZIP ---
+$zip = "installeur\PrimeImport-portable-$ver.zip"
+if (Test-Path $zip) { Remove-Item $zip -Force }
+Compress-Archive -Path dist\PrimeImport -DestinationPath $zip
+Write-Host "Version portable (sans installation) : $zip" -ForegroundColor Green
 
 # --- Installeur (Inno Setup) ---
 Write-Host "`n== Creation de l'installeur ==" -ForegroundColor Cyan
